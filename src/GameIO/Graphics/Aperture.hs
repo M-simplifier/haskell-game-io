@@ -4,6 +4,7 @@
 module GameIO.Graphics.Aperture
   ( portalIntersection
   , perspectiveDepth
+  , linearDepth, reciprocalDepth
   , depthComposite
   ) where
 
@@ -44,6 +45,27 @@ perspectiveDepth near far distance = letExpr near $ \n -> letExpr far $ \f ->
         -- clip plane and avoids forming the potentially huge product z * f.
         minE (FloatLiteral (1 - encodeFloat 1 (-24))) (((z - n) / z) / ((f - n) / f)))
       1
+
+-- | Recover positive eye-space distance along the camera's forward axis
+-- from a perspective depth attachment. A cleared pixel (depth one) maps
+-- to the far plane. Invalid clip ranges and nonfinite samples yield zero.
+-- Finite samples outside the viewport interval saturate to the endpoints.
+linearDepth :: F l Float -> F l Float -> F l Float -> F l Float
+linearDepth = unproject $ \n f z ->
+  branch (Compare Less z 1) (minE f (n / ((1-z) + z*(n/f)))) f
+
+-- | Inverse eye-space distance for defocus and other lens effects. Keep
+-- both reciprocals representable as Float. Interpolate from both ends
+-- to preserve the far endpoint even when far is much larger than near.
+reciprocalDepth :: F l Float -> F l Float -> F l Float -> F l Float
+reciprocalDepth = unproject $ \n f z -> (1-z)/n + z/f
+
+unproject :: (F l Float -> F l Float -> F l Float -> F l Float)
+          -> F l Float -> F l Float -> F l Float -> F l Float
+unproject formula near far sample =
+  letExpr near $ \n -> letExpr far $ \f -> letExpr sample $ \z ->
+    let valid = Compare Greater n 0 `andF` Compare Less n f `andF` finite f `andF` finite z
+    in branch valid (formula n f (maxE 0 (minE 1 z))) 0
 
 -- | Bind current color, current depth, other color, and other depth to slots
 -- 0 through 3, respectively. The views share the same camera and viewport.

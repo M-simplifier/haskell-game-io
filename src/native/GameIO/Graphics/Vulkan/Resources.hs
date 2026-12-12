@@ -134,14 +134,15 @@ createCommands scope session = do
       [U32 VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, U32 (adapterQueueFamily (sessionAdapter session))] $ \poolInfo ->
         newHandle "vkCreateCommandPool" (vkCreateCommandPool fns device poolInfo nullPtr)
 
-recordCommands :: Session -> VkCommandBuffer -> IO () -> IO ()
+recordCommands :: Session -> VkCommandBuffer -> IO a -> IO a
 recordCommands session commands encode = do
   vkCheck "vkResetCommandBuffer" (vkResetCommandBuffer fns commands 0)
   withInfo VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO
     [U32 VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, pointer nullPtr] $ \begin ->
       vkCheck "vkBeginCommandBuffer" (vkBeginCommandBuffer fns commands begin)
-  encode
+  result <- encode
   vkCheck "vkEndCommandBuffer" (vkEndCommandBuffer fns commands)
+  pure result
   where
     fns = sessionFns session
 

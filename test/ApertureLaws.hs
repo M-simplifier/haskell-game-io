@@ -51,11 +51,23 @@ projectionChecks = do
     forM_ (zip distances depths) $ \(d, z) -> do
       let Vec4 _ _ clipZ clipW = transformVec4 projection (Vec4 (d/7) (-d/8) (-d) 1)
       check ("projection matrix agreement at " ++ show (near, far, d)) (abs (z - clipZ/clipW) <= 2e-6)
+    forM_ [0..256 :: Int] $ \i -> do
+      let sample = fromIntegral i / 256 :: Double
+          distance = recip ((1-sample)/realToFrac near + sample/realToFrac far)
+          z = lit (realToFrac sample)
+      scalarNear "recovered eye depth" (realToFrac distance) (linearDepth (lit near) (lit far) z)
+      scalarNear "recovered inverse" (realToFrac (recip distance)) (reciprocalDepth (lit near) (lit far) z)
     check "device depth is monotone" (and (zipWith (<=) depths (drop 1 depths)))
     check "in-frustum depths stay below the far sentinel" (all (\z -> 0 <= z && z < 1) depths)
   scalarExact "forward opening before the near plane" 0 (perspectiveDepth 0.25 30 1e-20)
   scalarExact "last valid plane despite rounding to far" (encodeFloat 16777215 (-24))
     (perspectiveDepth 0.25 1e9 5e8)
+  scalarExact "cleared depth survives long range" 1e12 (linearDepth 0.001 1e12 1)
+  scalarExact "near saturation" 0.1 (linearDepth 0.1 1e5 (-1))
+  scalarExact "beyond far" 1e3 (linearDepth 0.1 1e3 2)
+  scalarExact "bad projection" 0 (linearDepth 0 1 0.5)
+  scalarExact "bad inverse" 0 (reciprocalDepth 1 1 0.5)
+  scalarExact "invalid sample" 0 (reciprocalDepth 0.1 1 (lit (0/0)))
   scalarExact "exact far plane" 1 (perspectiveDepth 0.25 30 30)
   scalarExact "past the far plane" 1 (perspectiveDepth 0.25 30 31)
   scalarExact "behind the eye" 1 (perspectiveDepth 0.25 30 (-3))

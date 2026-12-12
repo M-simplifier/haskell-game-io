@@ -1,12 +1,11 @@
-{-# LANGUAGE PatternSynonyms #-}
-
 module Main (main) where
 
 import Control.Exception (finally, throwIO, try)
 import Control.Monad (unless)
 import Data.IORef
 import GameIO.Graphics.Vulkan.Lifetime
-import GameIO.Graphics.Vulkan.Raw (VulkanError(..), pattern VK_ERROR_DEVICE_LOST)
+import GameIO.Graphics.Vulkan.Raw (VulkanError(..))
+import GameIO.Graphics.Vulkan.Raw qualified as VK
 
 main :: IO ()
 main = do
@@ -19,7 +18,7 @@ main = do
   where
     uncertain = VulkanCallFailed "injected wait" (-1)
     incomplete = throwIO uncertain
-    lost = VulkanCallFailed "injected wait" VK_ERROR_DEVICE_LOST
+    lost = VulkanCallFailed "injected wait" VK.VK_ERROR_DEVICE_LOST
 
 check :: String -> IO () -> IO () -> Bool -> Maybe VulkanError -> IO ()
 check label wait fallback expectedRelease expectedError = do

@@ -62,6 +62,7 @@
         <ol>
           <li><a href="#gpu">Compositing</a></li>
           <li><a href="#shaders">Shaders</a></li>
+          <li><a href="#beacon">Light and shadow</a></li>
           <li><a href="#memory">Image lifetime</a></li>
           <li><a href="#input">Simulation time</a></li>
           <li><a href="#audio">Sound</a></li>
@@ -110,6 +111,20 @@ radius a =
           <p>Here <code>a</code> is the angle around the opening and <code>clock</code> is the flight time. The vertex shader uses <code>radius</code> to position the rim. The fragment shader uses it to decide which pixels fall inside. Editing the function changes both outlines together.</p>
           <p>An <code>S.Scalar l s</code> describes a GPU expression. The type parameter <code>s</code> tracks its shader stage. The function above works in either stage, but reading <code>FragmentCoordinates</code> in a vertex shader would fail to type-check. The library compiles the expressions to SPIR-V and hands them to Vulkan.</p>
           <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/tidal/Tidal/Optics.hs">Optics.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Graphics/Surface.hs">Surface.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Graphics/Shader.hs">Shader.hs</a></div>
+        </section>
+        <section id="beacon">
+          <h2>What moves across the rabbit’s ears?</h2>
+          <p>Follow the marks on the floor. A clock hangs just out of view. As its hands turn, a shadow brushes the porcelain ears.</p>
+          <figure class="beacon">
+            <video aria-label="A porcelain rabbit and a brass orrery" muted loop playsinline controls preload="none" poster="assets/beacon.webp" src="assets/beacon.webm" width="960" height="720"></video>
+            <figcaption>Beacon &nbsp;/&nbsp; 00:12 &nbsp;·&nbsp; Silent</figcaption>
+          </figure>
+          <p>First render from the sun to record how far its rays travel. Then draw the scene from the camera, testing nine nearby points against that depth map. The shadow has a soft edge while the glaze holds a sharp highlight.</p>
+          <div class="shell">
+            <div class="shell-label"><span>PowerShell</span><button type="button" data-copy aria-live="polite" hidden>Copy</button></div>
+            <pre><code>cabal run beacon -- 3.2 lamps.png</code></pre>
+          </div>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/Beacon.hs">Beacon.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/lighting.md">Try different lights</a><a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.3.0.0/Beacon.mp4">MP4 ↓</a></div>
         </section>
         <section id="memory">
           <h2>When can an image be reused?</h2>

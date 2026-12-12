@@ -126,17 +126,13 @@ function Confirm-GmpThunks([string] $Nm, [string] $Path, $GmpImport) {
     $thunks
 }
 
-function Copy-HaskellNotices($Plan, [string] $NoticeRoot, [string] $Destination) {
+function Copy-HaskellNotices($Plan, [string[]] $ReleaseUnitIds, [string] $NoticeRoot, [string] $Destination) {
     $units = @{}
-    $pending = [System.Collections.Generic.Stack[string]]::new()
     foreach ($unit in $Plan.'install-plan') {
         $units.Add($unit.id, $unit)
-        if ($unit.'pkg-name' -eq 'haskell-game-io' -and $unit['component-name'] -in
-            'exe:gameio', 'exe:gameio-audio-worker') {
-            $pending.Push($unit.id)
-        }
     }
-    if ($pending.Count -ne 2) { throw 'Both release components must be in the Cabal build plan.' }
+    $pending = [System.Collections.Generic.Stack[string]]::new()
+    foreach ($id in $ReleaseUnitIds) { $pending.Push($id) }
 
     $manifest = Get-Content -Raw -LiteralPath (Join-Path $NoticeRoot 'haskell-manifest.json') |
         ConvertFrom-Json
@@ -174,6 +170,8 @@ if (-not $IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArc
 }
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
 $work = Join-Path $root '.work/package'
+$studioName = 'Haskell-Game-IO-Studio'
+$executables = @('gameio', 'gameio-audio-worker', 'last-platform')
 $licenseRoot = Join-Path $root 'licenses/windows'
 $gmp = Get-Content -Raw -LiteralPath (Join-Path $licenseRoot 'gmp-package.json') | ConvertFrom-Json
 $cabal = (Get-Command cabal.exe -CommandType Application).Source
@@ -225,12 +223,11 @@ logs-dir: .work/package/cabal-logs
     $dist = Join-Path $work 'dist'
     $buildOptions = @("--with-compiler=$ghc", '--builddir=.work/package/dist',
         '--project-file=.work/package/release.project')
-    $binaries = @('gameio', 'gameio-audio-worker')
     Push-Location -LiteralPath $root
     try {
         Invoke-Native $cabal (@("--config-file=$config", 'build', '--offline',
             "--jobs=$Jobs", '--disable-response-files', '--ar-options=--rsp-quoting=posix') +
-            $buildOptions + ($binaries | ForEach-Object { "exe:$_" })) | Out-Host
+            $buildOptions + ($executables | ForEach-Object { "exe:$_" })) | Out-Host
     } finally {
         Pop-Location
     }
@@ -238,31 +235,36 @@ logs-dir: .work/package/cabal-logs
         ConvertFrom-Json -AsHashtable
     # The UTF-8 plan preserves Unicode paths regardless of Cabal's console code page.
     $components = $plan.'install-plan' | Where-Object { $_.'pkg-name' -eq 'haskell-game-io' }
-    $paths = foreach ($name in $binaries) {
-        $component = $components | Where-Object { $_['component-name'] -eq "exe:$name" }
-        $component.'bin-file'
+    $releaseComponents = foreach ($name in $executables) {
+        $candidates = @($components | Where-Object { $_['component-name'] -eq "exe:$name" })
+        if ($candidates.Count -ne 1 -or -not $candidates[0]['bin-file']) {
+            throw "Expected one build-plan executable for exe:$name."
+        }
+        $candidates[0]
     }
 
     # Use a new staging directory so trial runs and user files cannot enter the archive.
-    $stage = Join-Path $work "stage-$([guid]::NewGuid().ToString('N'))/Tidal-Glass-Studio"
+    $stage = Join-Path $work "stage-$([guid]::NewGuid().ToString('N'))/$studioName"
     $notices = Join-Path $stage 'licenses'
     $sources = Join-Path $stage 'sources'
     $null = New-Item -ItemType Directory -Force -Path $stage, $notices, $sources
-    Copy-Item -LiteralPath $paths -Destination $stage
+    Copy-Item -LiteralPath $releaseComponents.'bin-file' -Destination $stage
     Copy-Item -LiteralPath (Join-Path $runtime $dllMember) -Destination $stage
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $root 'site/assets/station.ico') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $root 'docs/windows-package.md') -Destination (Join-Path $stage 'START-HERE.md')
     Copy-Item -LiteralPath (Join-Path $root 'licenses/audio-codecs.txt') -Destination $notices
     Copy-Item -LiteralPath (Join-Path $licenseRoot 'runtime') -Destination $notices -Recurse
     Copy-Item -LiteralPath (Join-Path $licenseRoot 'gmp-package.json') -Destination $notices
     $sourceName = ([Uri] $gmp.source.url).Segments[-1]
     Copy-Item -LiteralPath $sourceArchive -Destination (Join-Path $sources $sourceName)
-    $haskell = @(Copy-HaskellNotices $plan $licenseRoot $notices | Sort-Object package)
+    $haskell = @(Copy-HaskellNotices $plan $releaseComponents.id $licenseRoot $notices | Sort-Object package)
 
     $systemDlls = @('advapi32.dll', 'avrt.dll', 'dbghelp.dll', 'dwmapi.dll',
         'gdi32.dll', 'kernel32.dll', 'msvcrt.dll', 'ntdll.dll', 'ole32.dll',
         'rpcrt4.dll', 'shell32.dll', 'user32.dll', 'winmm.dll', 'ws2_32.dll', 'wsock32.dll')
-    $audit = foreach ($file in @('gameio.exe', 'gameio-audio-worker.exe', 'libgmp-10.dll')) {
+    $executableFiles = $executables | ForEach-Object { "$_.exe" }
+    $audit = foreach ($file in ($executableFiles + 'libgmp-10.dll')) {
         $path = Join-Path $stage $file
         if ($file -like '*.exe') { Invoke-Native $strip @('--strip-debug', $path) }
         $imports = Get-PeImports $inspector $path
@@ -281,8 +283,7 @@ logs-dir: .work/package/cabal-logs
         }
     }
 
-    $package = $components | Where-Object { $_['component-name'] -eq 'exe:gameio' }
-    $version = $package.'pkg-version'
+    $version = $releaseComponents[0].'pkg-version'
     $commit = $null
     $modified = $null
     if ((Get-Command git.exe -ErrorAction SilentlyContinue) -and
@@ -303,7 +304,7 @@ logs-dir: .work/package/cabal-logs
         haskell = $haskell
     } | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath (Join-Path $stage 'BUILD-INFO.json') -Encoding utf8NoBOM
 
-    $zip = Join-Path $work "Tidal-Glass-Studio-$version-Windows-x64.zip"
+    $zip = Join-Path $work "$studioName-$version-Windows-x64.zip"
     $pendingZip = Join-Path (Split-Path -Parent $stage) 'package.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($stage, $pendingZip, 'Optimal', $true)
     [IO.File]::Move($pendingZip, $zip, $true)

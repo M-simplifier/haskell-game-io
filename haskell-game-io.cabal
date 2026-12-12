@@ -1,10 +1,10 @@
 cabal-version: 3.0
 name: haskell-game-io
-version: 0.2.0.0
+version: 0.3.0.0
 synopsis: Composable game rendering and deterministic replay in Haskell
 description: Describe a frame as a graph of pure Haskell expressions, compile typed shaders
     to SPIR-V, and see the same simulation on screen or offscreen. Includes native
-    Windows x64 Vulkan, WASAPI audio and the Tidal Glass studio.
+    Windows x64 Vulkan, WASAPI audio and two interactive films, Tidal Glass and Last Platform.
 category: Game
 license: MIT
 license-file: LICENSE
@@ -17,10 +17,12 @@ extra-doc-files: README.md, docs/design-contracts.md, docs/audio-validation.md,
     docs/compositor.md, docs/renderer.md, docs/shaders.md, docs/aperture.md,
     docs/motion.md, docs/replay.md, docs/studio.md, docs/input.md,
     docs/visibility.md, docs/windows-package.md, docs/performance.md, docs/score.md,
-    docs/tidal-glass.csv, site/assets/eclipse.webp
+    docs/tidal-glass.csv, site/assets/eclipse.webp, site/assets/platform.webp, site/assets/beacon.webp,
+    docs/last-platform.md, docs/last-platform.csv, docs/animation.md, docs/atmosphere.md, docs/lighting.md,
+    docs/transparency.md, docs/field.md, docs/frame-pacing.md, docs/geometry.md, docs/program.md
 extra-source-files: AGENTS.md, tests/AudioCodecs.hs, tests/AudioNative.hs,
     tests/JpegCheck.hs, tests/ImageCompatibility.hs, tests/image-compatibility-fixtures.py,
-    tests/compile-fail/ShaderEscapedBinding.hs, tools/Package.ps1,
+    tests/compile-fail/ShaderEscapedBinding.hs, tools/Package.ps1, tools/StationIcon.hs, site/assets/station.ico,
     licenses/windows/*.json, licenses/windows/runtime/*.txt,
     licenses/windows/haskell/**/*.txt
 
@@ -38,11 +40,16 @@ library core
   visibility: public
   hs-source-dirs: src
   exposed-modules:
+    GameIO.Animation
     GameIO.Graphics.Aperture
+    GameIO.Graphics.Atmosphere
+    GameIO.Graphics.Geometry
     GameIO.Graphics.Graph
+    GameIO.Graphics.Lighting
     GameIO.Graphics.Plan
     GameIO.Graphics.Shader
     GameIO.Graphics.Surface
+    GameIO.Graphics.Transparency
     GameIO.Graphics.Visibility
     GameIO.Image
     GameIO.Input
@@ -81,14 +88,20 @@ library
     GameIO.Audio,
     GameIO.Audio.Score,
     GameIO.Graphics,
+    GameIO.Animation,
     GameIO.Graphics.Aperture,
+    GameIO.Graphics.Atmosphere,
     GameIO.Graphics.Compositor,
+    GameIO.Graphics.Geometry,
     GameIO.Graphics.Graph,
+    GameIO.Graphics.Lighting,
     GameIO.Graphics.Plan,
     GameIO.Graphics.Screen,
     GameIO.Graphics.Probe,
+    GameIO.Graphics.Program,
     GameIO.Graphics.Shader,
     GameIO.Graphics.Surface,
+    GameIO.Graphics.Transparency,
     GameIO.Graphics.Visibility,
     GameIO.Image,
     GameIO.Input,
@@ -116,6 +129,7 @@ library graphics
     GameIO.Graphics.Compositor
     GameIO.Graphics.Screen
     GameIO.Graphics.Probe
+    GameIO.Graphics.Program
     GameIO.Platform
     GameIO.Platform.Borderless
     GameIO.Platform.Icon
@@ -407,3 +421,93 @@ test-suite tidal-sound
   build-depends: array, bytestring, directory, haskell-game-io:audio
   if !(os(windows) && arch(x86_64))
     buildable: False
+
+executable last-platform
+  import: checked, native-example
+  hs-source-dirs: examples/station
+  main-is: Main.hs
+  other-modules:
+    Actor
+    Actor.Form
+    Actor.Costume
+    Actor.Portrait
+    Actor.Blocking
+    House
+    Lens
+    Nocturne
+    Nocturne.Ambience
+    Nocturne.Synthesis
+    Platform
+    Platform.Lettering
+    Platform.Lights
+    Platform.Stage
+    Platform.Station
+    Platform.Train
+    Platform.Weather
+    StationCLI
+    Transport
+  ghc-options: -O2 -with-rtsopts=-N2 -optl-mwindows
+  extra-libraries: user32
+  build-depends: array >= 0.5 && < 0.6, directory, filepath, time >= 1.12 && < 1.16,
+                 transformers >= 0.6 && < 0.7, haskell-game-io:audio
+
+test-suite animation-laws
+  import: checked
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: AnimationSpec.hs
+  build-depends: haskell-game-io:core
+
+executable atmosphere-check
+  import: checked, native-example
+  hs-source-dirs: test
+  main-is: AtmosphereSpec.hs
+  ghc-options: -O2
+
+executable lighting-check
+  import: checked, native-example
+  hs-source-dirs: test
+  main-is: LightingSpec.hs
+  ghc-options: -O2
+
+executable field-check
+  import: checked, native-example
+  hs-source-dirs: test
+  main-is: FieldSpec.hs
+  ghc-options: -O2
+
+executable transparency-check
+  import: checked, native-example
+  hs-source-dirs: test
+  main-is: TransparencySpec.hs
+  ghc-options: -O2
+
+executable frame-pacing
+  import: checked, native-example
+  hs-source-dirs: bench, examples/tidal
+  main-is: FramePacing.hs
+  other-modules: Director, Flight, Tidal, Tidal.Core, Tidal.Ocean,
+                 Tidal.Optics, Tidal.Orrery, Tidal.Pilot, Tidal.Whale
+  ghc-options: -O2 -with-rtsopts=-N2
+  build-depends: transformers >= 0.6 && < 0.7
+  extra-libraries: kernel32
+
+test-suite geometry-laws
+  import: checked
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: GeometrySpec.hs
+  build-depends: haskell-game-io:core
+
+executable beacon
+  import: checked, native-example
+  hs-source-dirs: examples
+  main-is: Beacon.hs
+  ghc-options: -O2
+  build-depends: transformers >= 0.6 && < 0.7
+
+executable program-check
+  import: checked, native-example
+  hs-source-dirs: test
+  main-is: ProgramSpec.hs
+  ghc-options: -O2

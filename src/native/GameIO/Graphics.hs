@@ -15,7 +15,7 @@ module GameIO.Graphics
   , FloatTextureFormat(..)
   , RenderPass(..)
   , TextureFilter(..)
-  , WorldDraw(WorldDraw, WorldDrawWith, WorldMeshes, WorldMeshesWith, WorldInstances, WorldStream, WorldGenerate)
+  , WorldDraw(WorldDraw, WorldDrawWith, WorldMeshes, WorldMeshesWith, WorldInstances, WorldStream, WorldGenerate, WorldField)
   , OverlayBatch(..)
   , ClipRect(..)
   , Frame(Frame, FrameWithBackground, frameClear, frameWorld, frameOverlay)
@@ -103,6 +103,9 @@ data WorldDraw
   -- | Frame-local values. An empty stream submits no geometry.
   | WorldStream !InstanceTemplate ![InstanceData] !Material !ShaderInputs !Mat4
   | GeneratedWorld !InstanceTemplate !Int !(Int -> InstanceData) !(Ptr () -> IO ()) !Material !ShaderInputs !Mat4
+  -- | Repeat a resident mesh. The vertex shader can read @InstanceIndex@ to
+  -- compute the placements. A zero count submits no geometry.
+  | WorldField !Mesh !InstanceCount !Material !ShaderInputs !Mat4
 
 -- | Generate records at indices zero through count minus one. Building the
 -- packing loop at the call site lets GHC eliminate intermediate records for
@@ -115,7 +118,7 @@ pattern WorldGenerate template count generate program inputs matrix <-
     WorldGenerate template count generate program inputs matrix =
       GeneratedWorld template count generate (writeGenerated count generate) program inputs matrix
 
-{-# COMPLETE WorldDraw, WorldDrawWith, WorldMeshes, WorldMeshesWith, WorldInstances, WorldStream, WorldGenerate #-}
+{-# COMPLETE WorldDraw, WorldDrawWith, WorldMeshes, WorldMeshesWith, WorldInstances, WorldStream, WorldGenerate, WorldField #-}
 
 data ClipRect = ClipRect !Int !Int !Int !Int deriving (Eq, Show)
 
@@ -704,6 +707,7 @@ data DrawStyle
 data PreparedWorld
   = PreparedWorld !(NonEmpty ResidentMesh) !DrawStyle !Mat4
   | PreparedInstances !ResidentVertexStream !InstanceSource !DrawStyle !Mat4
+  | PreparedField !ResidentMesh !InstanceCount !DrawStyle !Mat4
 
 data InstanceSource = StaticInstances !ResidentVertexStream | FrameInstances !Word64 !Word32
 
@@ -779,6 +783,9 @@ sampledTargets frame =
     worldTextures (WorldStream _ _ _ (ShaderInputs textures _) _) = map snd textures
     worldTextures (WorldGenerate _ 0 _ _ _ _) = []
     worldTextures (WorldGenerate _ _ _ _ (ShaderInputs textures _) _) = map snd textures
+    worldTextures (WorldField _ count _ (ShaderInputs textures _) _)
+      | instanceCountValue count == 0 = []
+      | otherwise = map snd textures
     overlayTextures (OverlayBatch texture _) = maybe [] pure texture
     overlayTextures (ClippedOverlay _ texture _) = maybe [] pure texture
     overlayTextures (OverlayBatchWith _ _ (ShaderInputs textures _) _) = map snd textures
@@ -814,6 +821,7 @@ prepareGeometry renderer uniforms streams first ((format, frame) : rest) = do
           <*> prepareStyle renderer format uniforms (WorldRole InstancedCorners) program inputs <*> pure matrix
   let hasGeometry (WorldStream _ [] _ _ _) = False
       hasGeometry (WorldGenerate _ 0 _ _ _ _) = False
+      hasGeometry (WorldField _ count _ _ _) = instanceCountValue count /= 0
       hasGeometry _ = True
   world <- forM (filter hasGeometry (frameWorld frame)) $ \draw -> case draw of
     WorldDraw mesh texture matrix -> simple (mesh :| []) texture matrix
@@ -827,6 +835,9 @@ prepareGeometry renderer uniforms streams first ((format, frame) : rest) = do
       stream template (length records) (writeList records) program inputs matrix
     GeneratedWorld template count _ writer program inputs matrix ->
       stream template count writer program inputs matrix
+    WorldField mesh count program inputs matrix ->
+      PreparedField <$> nativeMesh mesh <*> pure count
+        <*> prepareStyle renderer format uniforms (WorldRole MeshVertices) program inputs <*> pure matrix
   (afterBackground, underlay) <- prepareOverlay renderer format uniforms first (backgroundBatches frame)
   (afterFrame, groups) <- prepareOverlay renderer format uniforms afterBackground (frameOverlay frame)
   (total, following) <- prepareGeometry renderer uniforms streams afterFrame rest
@@ -985,13 +996,16 @@ encodePasses renderer flight targets final copy = do
   let passes = map passInfo targets ++ maybeToList final
   recordCommands (rendererSession renderer) commands $ do
     beginMeasures telemetry commands (length passes)
-    forM_ (zip [0..] passes) $ \(index, (!_, draw)) -> do
+    -- Return the metrics directly. A deferred 'map fst' keeps the partner
+    -- draw closures, and hence prepared scene data, alive in saved reports.
+    stats <- forM (zip [0..] passes) $ \(index, (!metrics, draw)) -> do
       beginPassMeasure telemetry commands index
       draw
       endPassMeasure telemetry commands index
+      pure metrics
     copy
     endMeasures telemetry commands
-  pure (map fst passes)
+    pure stats
 
 passStats :: Word32 -> Word32 -> Prepared -> PassMetrics
 passStats width height (Prepared world _ background foreground _ _) =
@@ -1005,12 +1019,16 @@ passStats width height (Prepared world _ background foreground _ _) =
       , passTriangles = passTriangles stats + triangles
       }
     worldCount stats (PreparedWorld meshes _ _) =
-      Foldable.foldl' (\total mesh -> add 1 0 0 (fromIntegral (residentIndexCount mesh) `div` 3) total) stats meshes
+      Foldable.foldl' (\total mesh -> add 1 0 0 (meshTriangles mesh) total) stats meshes
     worldCount stats (PreparedInstances (ResidentVertexStream _ corners) source _ _) =
       let (streams, count) = case source of
             StaticInstances (ResidentVertexStream _ n) -> (0, n)
             FrameInstances _ n -> (1, n)
       in add 1 streams (fromIntegral count) (fromIntegral (corners `div` 3) * fromIntegral count) stats
+    worldCount stats (PreparedField mesh count _ _) =
+      let instances = instanceCountValue count
+      in add 1 0 (fromIntegral instances) (meshTriangles mesh * fromIntegral instances) stats
+    meshTriangles mesh = fromIntegral (residentIndexCount mesh `div` 3)
     overlayCount stats (PreparedOverlay _ clip _ count) = case scissor width height clip of
       Nothing -> stats
       Just _ -> add 1 0 0 (fromIntegral count `div` 3) stats
@@ -1089,12 +1107,9 @@ drawGeometry renderer commands width height colorView depthView pipelines depthS
       PreparedWorld meshes style matrix -> do
         bindStyle (worldPipeline pipelines) style
         setTransform session bindings commands matrix
-        forM_ meshes $ \mesh -> do
-          bindVertices session commands (meshVertexBuffer mesh)
-          vkCmdBindIndexBuffer fns commands (bufferHandle (meshIndexBuffer mesh)) 0 VK_INDEX_TYPE_UINT32
-          vkCmdDrawIndexed fns commands (residentIndexCount mesh) 1 0 0 0
+        forM_ meshes (drawIndexed 1)
       PreparedInstances (ResidentVertexStream corners cornerCount) source style matrix -> do
-        (records, offset, instanceCount) <- case source of
+        (records, offset, instances) <- case source of
           StaticInstances (ResidentVertexStream resident count) -> pure (resident, 0, count)
           FrameInstances start count -> case streams of
             Just buffer -> pure (mappedBuffer buffer, start, count)
@@ -1103,7 +1118,15 @@ drawGeometry renderer commands width height colorView depthView pipelines depthS
         setTransform session bindings commands matrix
         withArray [bufferHandle corners, bufferHandle records] $ \buffers ->
           withArray [0, offset] (vkCmdBindVertexBuffers fns commands 0 2 buffers)
-        vkCmdDraw fns commands cornerCount instanceCount 0 0
+        vkCmdDraw fns commands cornerCount instances 0 0
+      PreparedField mesh count style matrix -> do
+        bindStyle (worldPipeline pipelines) style
+        setTransform session bindings commands matrix
+        drawIndexed (instanceCountValue count) mesh
+    drawIndexed count mesh = do
+      bindVertices session commands (meshVertexBuffer mesh)
+      vkCmdBindIndexBuffer fns commands (bufferHandle (meshIndexBuffer mesh)) 0 VK_INDEX_TYPE_UINT32
+      vkCmdDrawIndexed fns commands (residentIndexCount mesh) count 0 0 0
     bindStyle simple style = case style of
       SimpleTexture texture -> do
         bindPipeline simple
