@@ -262,7 +262,7 @@ logs-dir: .work/package/cabal-logs
 
     $systemDlls = @('advapi32.dll', 'avrt.dll', 'dbghelp.dll', 'dwmapi.dll',
         'gdi32.dll', 'kernel32.dll', 'msvcrt.dll', 'ntdll.dll', 'ole32.dll',
-        'rpcrt4.dll', 'shell32.dll', 'user32.dll', 'winmm.dll', 'ws2_32.dll', 'wsock32.dll')
+        'rpcrt4.dll', 'shell32.dll', 'shlwapi.dll', 'user32.dll', 'winmm.dll', 'ws2_32.dll', 'wsock32.dll')
     $executableFiles = $executables | ForEach-Object { "$_.exe" }
     $audit = foreach ($file in ($executableFiles + 'libgmp-10.dll')) {
         $path = Join-Path $stage $file
