@@ -15,16 +15,21 @@ module GameIO.Graphics
   , FloatTextureFormat(..)
   , RenderPass(..)
   , TextureFilter(..)
-  , WorldDraw(..)
+  , WorldDraw(WorldDraw, WorldDrawWith, WorldMeshes, WorldMeshesWith, WorldInstances, WorldStream, WorldGenerate)
   , OverlayBatch(..)
   , ClipRect(..)
   , Frame(Frame, FrameWithBackground, frameClear, frameWorld, frameOverlay)
   , FrameStatus(..)
   , FramePixels(..)
   , FrameMetrics(..)
+  , FrameReport(..)
+  , PassMetrics(..)
+  , Readback
+  , readbackSubmission
   , GraphicsError(..)
   , VulkanError(..)
   , withRenderer
+  , withOffscreenRenderer
   , rendererAdapterName
   , createMesh
   , destroyMesh
@@ -47,19 +52,29 @@ module GameIO.Graphics
   , renderPasses
   , renderPassesReadback
   , renderOffscreen
+  , submitOffscreen
+  , prewarmOffscreen
+  , renderOffscreenReadback
+  , submitOffscreenReadback
+  , pollReadback
+  , awaitReadback
+  , rendererLastReport
+  , drainReports
   , rendererLastMetrics
   , rendererLastSubmission
   , waitRenderer
   , module GameIO.Graphics.Plan
   ) where
 
+import Control.Concurrent (ThreadId, myThreadId)
 import Control.Exception (Exception, bracket, catch, finally, mask_, onException, throwIO)
 import Control.Monad (forM, forM_, unless, when)
 import qualified Data.ByteString as BS
-import qualified Data.ByteString.Internal as BSI
+import qualified Data.Foldable as Foldable
 import qualified Data.IntMap.Strict as IntMap
 import Data.IORef
 import Data.List.NonEmpty (NonEmpty(..))
+import Data.Maybe (maybeToList)
 import Data.Unique (Unique, newUnique)
 import Foreign
 import GameIO.Graphics.Plan
@@ -67,12 +82,15 @@ import GameIO.Graphics.Shader
   ( FragmentShader, TextureSlot, VertexShader, compileFragmentShader, compileVertexShader, compileInstancedVertexShader
   , textureSlotIndex, uniformBytes, uniformSlots
   )
+import GameIO.Graphics.Vulkan.Flight
 import GameIO.Graphics.Vulkan.Layout
 import GameIO.Graphics.Vulkan.Lifetime
 import GameIO.Graphics.Vulkan.Pipeline
 import GameIO.Graphics.Vulkan.Raw
+import GameIO.Graphics.Vulkan.Readback
 import GameIO.Graphics.Vulkan.Resources
 import GameIO.Graphics.Vulkan.Session
+import GameIO.Graphics.Vulkan.Telemetry
 import GameIO.Platform.Win32 (Window, assertWindowThread, windowFramebufferSize, withWindowRenderer)
 import GHC.Clock (getMonotonicTimeNSec)
 
@@ -82,6 +100,22 @@ data WorldDraw
   | WorldMeshes !(NonEmpty Mesh) !(Maybe Texture) !Mat4
   | WorldMeshesWith !(NonEmpty Mesh) !Material !ShaderInputs !Mat4
   | WorldInstances !InstanceTemplate !Instances !Material !ShaderInputs !Mat4
+  -- | Frame-local values. An empty stream submits no geometry.
+  | WorldStream !InstanceTemplate ![InstanceData] !Material !ShaderInputs !Mat4
+  | GeneratedWorld !InstanceTemplate !Int !(Int -> InstanceData) !(Ptr () -> IO ()) !Material !ShaderInputs !Mat4
+
+-- | Generate records at indices zero through count minus one. Building the
+-- packing loop at the call site lets GHC eliminate intermediate records for
+-- inlinable generators. The writer and its byte count stay coupled.
+{-# INLINE WorldGenerate #-}
+pattern WorldGenerate :: InstanceTemplate -> Int -> (Int -> InstanceData) -> Material -> ShaderInputs -> Mat4 -> WorldDraw
+pattern WorldGenerate template count generate program inputs matrix <-
+  GeneratedWorld template count generate _ program inputs matrix
+  where
+    WorldGenerate template count generate program inputs matrix =
+      GeneratedWorld template count generate (writeGenerated count generate) program inputs matrix
+
+{-# COMPLETE WorldDraw, WorldDrawWith, WorldMeshes, WorldMeshesWith, WorldInstances, WorldStream, WorldGenerate #-}
 
 data ClipRect = ClipRect !Int !Int !Int !Int deriving (Eq, Show)
 
@@ -115,25 +149,11 @@ data ShaderInputs = ShaderInputs ![(TextureSlot, Texture)] ![Vec4]
 data FrameStatus = FramePresented | FrameMinimized | FrameDeferred | FrameRecreatePending
   deriving (Eq, Show)
 
-data FramePixels = FramePixels
-  { pixelWidth :: !Int
-  , pixelHeight :: !Int
-  , pixelRGBA8 :: !BS.ByteString
-  } deriving (Eq, Show)
-
-data FrameMetrics = FrameMetrics
-  { framePrepareNSec :: !Word64
-  , frameFenceWaitNSec :: !Word64
-  , frameEncodeNSec :: !Word64
-  , frameSubmitNSec :: !Word64
-  , framePresentCallNSec :: !Word64
-  , frameGPUNSec :: !(Maybe Double)
-  , frameSubmissionIndex :: !Word64
-  } deriving (Eq, Show)
-
 data GraphicsError
   = RendererClosed
   | RendererFaulted
+  | NoPresentationSurface
+  | WrongRendererThread
   | ForeignResource
   | ResourceReleased
   | InvalidTexture !Int !Int !Int
@@ -155,7 +175,7 @@ data GraphicsError
 
 instance Exception GraphicsError
 
-data Resource value = Resource !Unique !Int !(IORef (Maybe value))
+data Resource value = Resource !Unique !Int !Word64 !(IORef (Maybe value))
 newtype Mesh = Mesh (Resource ResidentMesh)
 newtype InstanceTemplate = InstanceTemplate (Resource ResidentVertexStream)
 newtype Instances = Instances (Resource ResidentVertexStream)
@@ -186,22 +206,21 @@ data ResidentMaterial = ResidentMaterial
   , residentMaterialScope :: !Scope
   }
 
-data ParameterBuffer = ParameterBuffer !MappedBuffer !VkDescriptorSet
-
 data Health = Healthy | Faulted | Closed deriving (Eq)
 
 data Generation = Generation
   { generationRequestedSize :: !(Int, Int)
   , generationConfig :: !SurfaceConfig
   , generationSwapchain :: !Swapchain
-  , generationDepth :: !ImageWithView
+  , generationDepth :: !(Pair ImageWithView)
   , generationPipelines :: !Pipelines
   , generationScope :: !Scope
-  , generationReadback :: !(IORef (Maybe MappedBuffer))
   }
 
+data Destination = Windowed !Window | Offscreen !ThreadId
+
 data Renderer = Renderer
-  { rendererWindow :: !Window
+  { rendererDestination :: !Destination
   , rendererOwner :: !Unique
   , rendererHealth :: !(IORef Health)
   , rendererSession :: !Session
@@ -209,70 +228,61 @@ data Renderer = Renderer
   , rendererScope :: !Scope
   , rendererPipelines :: !(IORef (IntMap.IntMap Pipelines))
   , rendererWhite :: !ResidentTexture
-  , rendererCommandBuffers :: !CommandBuffers
-  , rendererAvailable :: !VkSemaphore
-  , rendererAcquireFence :: !VkFence
-  , rendererAcquirePending :: !(IORef Bool)
-  , rendererDrawFence :: !VkFence
-  , rendererDrawPending :: !(IORef Bool)
-  , rendererQuery :: !(Maybe VkQueryPool)
+  , rendererUploads :: !VkCommandBuffer
+  , rendererQueue :: !FlightQueue
   , rendererGeneration :: !(IORef (Maybe Generation))
   , rendererResize :: !(IORef Bool)
-  , rendererOverlayBuffer :: !(IORef (Maybe MappedBuffer))
-  , rendererParameterBuffer :: !(IORef (Maybe ParameterBuffer))
   , rendererAssets :: !(IORef (IntMap.IntMap (IO ())))
   , rendererNextAsset :: !(IORef Int)
-  , rendererInFlightMetrics :: !(IORef (Maybe FrameMetrics))
-  , rendererCompletedMetrics :: !(IORef (Maybe FrameMetrics))
-  , rendererSubmissionIndex :: !(IORef Word64)
   }
 
 withRenderer :: Window -> (Renderer -> IO a) -> IO a
 withRenderer window use = withWindowRenderer window $
-  withSession window $ \session ->
-    withScope (cleanupAllowed (sessionCleanup session)) $ \scope ->
-      bracket (openRenderer scope window session) closeRenderer use
+  withSession window $ \session -> withDevice (Windowed window) session use
 
-openRenderer :: Scope -> Window -> Session -> IO Renderer
-openRenderer scope window session = do
+-- | Own an independent Vulkan device without an HWND, surface or swapchain.
+-- Use the renderer on the calling Haskell thread. Several independent owners
+-- can run concurrently. Presentation functions throw 'NoPresentationSurface'.
+withOffscreenRenderer :: (Renderer -> IO a) -> IO a
+withOffscreenRenderer use = do
+  owner <- myThreadId
+  withOffscreenSession $ \session -> withDevice (Offscreen owner) session use
+
+withDevice :: Destination -> Session -> (Renderer -> IO a) -> IO a
+withDevice destination session use =
+  withScope (cleanupAllowed (sessionCleanup session)) $ \scope ->
+    bracket (openRenderer scope destination session) closeRenderer use
+
+openRenderer :: Scope -> Destination -> Session -> IO Renderer
+openRenderer scope destination session = do
   bindings <- createBindings scope session
-  commands <- createCommandBuffers scope session
-  available <- own scope (createSemaphore session) (\value -> vkDestroySemaphore fns device value nullPtr)
-  acquireFence <- own scope (createFence session False) (\value -> vkDestroyFence fns device value nullPtr)
-  drawFence <- own scope (createFence session False) (\value -> vkDestroyFence fns device value nullPtr)
-  white <- own scope (uploadTexture session bindings (uploadCommands commands) Nearest
+  uploads <- createCommands scope session
+  white <- own scope (uploadTexture session bindings uploads Nearest
     VK_FORMAT_R8G8B8A8_UNORM 1 1 (BS.replicate 4 255))
     (destroyResidentTexture session bindings)
-  query <- if adapterTimestampBits (sessionAdapter session) == 0
-    then pure Nothing
-    else Just <$> own scope createQuery (\pool -> vkDestroyQueryPool fns device pool nullPtr)
-  Renderer window <$> newUnique <*> newIORef Healthy <*> pure session <*> pure bindings
-    <*> pure scope <*> newIORef IntMap.empty <*> pure white
-    <*> pure commands <*> pure available <*> pure acquireFence <*> newIORef False <*> pure drawFence <*> newIORef False
-    <*> pure query <*> newIORef Nothing <*> newIORef False <*> newIORef Nothing <*> newIORef Nothing
-    <*> newIORef IntMap.empty
-    <*> newIORef 0 <*> newIORef Nothing <*> newIORef Nothing <*> newIORef 0
-  where
-    fns = sessionFns session
-    device = sessionDevice session
-    createQuery = withInfo VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO
-      [U32 0, U32 VK_QUERY_TYPE_TIMESTAMP, U32 2, U32 0] $ \infoPtr ->
-        newHandle "vkCreateQueryPool" (vkCreateQueryPool fns device infoPtr nullPtr)
+  Renderer destination <$> newUnique <*> newIORef Healthy <*> pure session <*> pure bindings
+    <*> pure scope <*> newIORef IntMap.empty <*> pure white <*> pure uploads
+    <*> newFlightQueue scope session bindings <*> newIORef Nothing <*> newIORef False
+    <*> newIORef IntMap.empty <*> newIORef 0
 
 closeRenderer :: Renderer -> IO ()
-closeRenderer renderer = releaseWhenAllowed (sessionCleanup session) $ do
-  assertWindowThread (rendererWindow renderer)
+closeRenderer renderer = releaseWhenAllowed gate $ do
+  requireOwner renderer
   writeIORef (rendererHealth renderer) Closed
-  let finish = discardLostDevice (awaitGpu renderer >> pure ()) >> retireGeneration renderer
+  let finish = discardLostDevice (closeFlightQueue (rendererQueue renderer)) >> retireGeneration renderer
   let destroyAssets = do
         assets <- atomicModifyIORef' (rendererAssets renderer) (\current -> (IntMap.empty, current))
         foldr finally (pure ()) (IntMap.elems assets)
-  let destroyOverlay = readIORef (rendererOverlayBuffer renderer) >>= mapM_ (destroyMappedBuffer session)
-  let destroyUniforms = readIORef (rendererParameterBuffer renderer) >>= mapM_ (destroyParameterBuffer renderer)
-  finish `finally` releaseWhenAllowed (sessionCleanup session)
-    (destroyAssets `finally` (destroyUniforms `finally` destroyOverlay))
+  finish `finally` releaseWhenAllowed gate destroyAssets
   where
-    session = rendererSession renderer
+    gate = sessionCleanup (rendererSession renderer)
+
+requireOwner :: Renderer -> IO ()
+requireOwner renderer = case rendererDestination renderer of
+  Windowed window -> assertWindowThread window
+  Offscreen owner -> do
+    thread <- myThreadId
+    unless (owner == thread) (throwIO WrongRendererThread)
 
 retireGeneration :: Renderer -> IO ()
 retireGeneration renderer = mask_ $ do
@@ -293,7 +303,7 @@ rendererAdapterName = adapterName . sessionAdapter . rendererSession
 requireRenderer :: Renderer -> IO ()
 requireRenderer renderer = do
   requireCleanupKnown (sessionCleanup (rendererSession renderer))
-  assertWindowThread (rendererWindow renderer)
+  requireOwner renderer
   health <- readIORef (rendererHealth renderer)
   case health of
     Healthy -> pure ()
@@ -305,7 +315,7 @@ createMesh renderer mesh = do
   requireRenderer renderer
   let session = rendererSession renderer
   Mesh <$> track renderer
-    (uploadMesh session (uploadCommands (rendererCommandBuffers renderer)) mesh)
+    (uploadMesh session (rendererUploads renderer) mesh)
     (destroyResidentMesh session)
 
 destroyMesh :: Renderer -> Mesh -> IO ()
@@ -327,10 +337,14 @@ createInstances :: Renderer -> [InstanceData] -> IO Instances
 createInstances renderer records = do
   requireRenderer renderer
   let count = length records
-  let finite4 (Vec4 x y z w) = all finiteFloat [x, y, z, w]
-  let finiteRecord (InstanceData root parameters _ _) = finite4 root && finite4 parameters
-  unless (validStreamCount count && all finiteRecord records) (throwIO InvalidInstances)
+  unless (validStreamCount count && all finiteInstance records) (throwIO InvalidInstances)
   Instances <$> createVertexStream renderer count instanceStride (`pokeInstances` records)
+
+{-# INLINE finiteInstance #-}
+finiteInstance :: InstanceData -> Bool
+finiteInstance (InstanceData root parameters _ _) = finite4 root && finite4 parameters
+  where
+    finite4 (Vec4 x y z w) = finiteFloat x && finiteFloat y && finiteFloat z && finiteFloat w
 
 destroyInstances :: Renderer -> Instances -> IO ()
 destroyInstances renderer (Instances resource) = release renderer resource
@@ -346,7 +360,7 @@ createVertexStream renderer count stride write =
   track renderer (uploadVertexStream session commands (fromIntegral count) stride write) (destroyVertexStream session)
   where
     session = rendererSession renderer
-    commands = uploadCommands (rendererCommandBuffers renderer)
+    commands = rendererUploads renderer
 
 createTextureRGBA8 :: Renderer -> Int -> Int -> BS.ByteString -> IO Texture
 createTextureRGBA8 renderer = createTextureRGBA8With renderer Nearest
@@ -375,7 +389,7 @@ createUploadedTexture renderer filterMode format pixelSize width height bytes = 
   requireRenderer renderer
   let session = rendererSession renderer
   let bindings = rendererBindings renderer
-  let commands = uploadCommands (rendererCommandBuffers renderer)
+  let commands = rendererUploads renderer
   let maximumDimension = fromIntegral (adapterMaximumImageDimension (sessionAdapter session))
   unless (width > 0 && height > 0 && width <= maximumDimension && height <= maximumDimension &&
       toInteger width * toInteger height * pixelSize == toInteger (BS.length bytes)) $
@@ -409,7 +423,7 @@ createRenderTarget renderer targetFormat width height = do
   let format = case targetFormat of
         RGBA8 -> VK_FORMAT_R8G8B8A8_UNORM
         RGBA16Float -> VK_FORMAT_R16G16B16A16_SFLOAT
-  let colorFeatures = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT .|. VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT
+  let colorFeatures = VK_FORMAT_FEATURE_TRANSFER_SRC_BIT .|. VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT .|. VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT
         .|. VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT .|. VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
   let depthFeatures = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT .|. VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
   colorSupported <- supportsFormat fns physical format colorFeatures
@@ -423,7 +437,7 @@ createRenderTarget renderer targetFormat width height = do
               image <- createImageWithView session w h pixelFormat (usage .|. VK_IMAGE_USAGE_SAMPLED_BIT) aspect
               describeTexture session bindings filterMode image `onException` destroyImageWithView session image
         let destroyAttachment = destroyResidentTexture session bindings
-        color <- attachment format VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT VK_IMAGE_ASPECT_COLOR_BIT Linear
+        color <- attachment format (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT .|. VK_IMAGE_USAGE_TRANSFER_SRC_BIT) VK_IMAGE_ASPECT_COLOR_BIT Linear
         depth <- attachment VK_FORMAT_D32_SFLOAT VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT VK_IMAGE_ASPECT_DEPTH_BIT Nearest
           `onException` destroyAttachment color
         ResidentTarget color depth w h format pipelines <$> newIORef Nothing
@@ -470,23 +484,25 @@ materialPipelineFor renderer format vertexInput material = mask_ $ do
 track :: Renderer -> IO a -> (a -> IO ()) -> IO (Resource a)
 track renderer create destroy = mask_ $ do
   key <- atomicModifyIORef' (rendererNextAsset renderer) (\index -> (index + 1, index))
+  createdAt <- latestSubmission (rendererQueue renderer)
   asset <- create
   alive <- newIORef (Just asset)
   let retire = writeIORef alive Nothing >> destroy asset
   modifyIORef' (rendererAssets renderer) (IntMap.insert key retire)
-  pure (Resource (rendererOwner renderer) key alive)
+  pure (Resource (rendererOwner renderer) key createdAt alive)
 
 release :: Renderer -> Resource a -> IO ()
-release renderer (Resource owner key _) = mask_ $ do
+release renderer (Resource owner key createdAt alive) = mask_ $ do
   requireRenderer renderer
   unless (owner == rendererOwner renderer) (throwIO ForeignResource)
-  awaitDraw renderer
   action <- atomicModifyIORef' (rendererAssets renderer) $ \assets ->
     (IntMap.delete key assets, IntMap.lookup key assets)
-  sequence_ action
+  forM_ action $ \retire -> do
+    writeIORef alive Nothing
+    retireAfterDraw (rendererQueue renderer) createdAt retire
 
 resolve :: Renderer -> Resource a -> IO a
-resolve renderer (Resource owner _ alive) = do
+resolve renderer (Resource owner _ _ alive) = do
   unless (owner == rendererOwner renderer) (throwIO ForeignResource)
   readIORef alive >>= maybe (throwIO ResourceReleased) pure
 
@@ -509,52 +525,135 @@ renderPasses renderer passes frame = fst <$> render renderer passes frame False
 renderPassesReadback :: Renderer -> [RenderPass] -> Frame -> IO (FrameStatus, Maybe FramePixels)
 renderPassesReadback renderer passes frame = render renderer passes frame True
 
--- Complete offscreen passes without acquiring or presenting a window image.
--- Their resulting textures can be sampled by a later visible frame.
+-- | Complete the supplied offscreen passes before returning. No acquisition
+-- or presentation occurs. Empty input is a no-op, as in the original API.
 renderOffscreen :: Renderer -> [RenderPass] -> IO ()
 renderOffscreen renderer passes = mask_ $ do
   requireRenderer renderer
-  unless (null passes) $ do
-    awaitDraw renderer
-    let emptyFrame = Frame (Color 0 0 0 0) [] []
-    (prepared, _) <- preparePasses renderer VK_FORMAT_R8G8B8A8_UNORM passes emptyFrame
-    let session = rendererSession renderer
-    let commands = drawCommands (rendererCommandBuffers renderer)
-    runUpload session commands (mapM_ (drawOffscreen renderer) prepared)
-      `onException` writeIORef (rendererHealth renderer) Faulted
+  unless (null passes) (submitOffscreen renderer passes >> waitRenderer renderer)
+
+-- | Submit independent of presentation. At most two frames may be outstanding.
+-- Later submissions can sample these results without a CPU wait.
+submitOffscreen :: Renderer -> [RenderPass] -> IO Word64
+submitOffscreen renderer passes = fst <$> submitTargets renderer passes Nothing
+
+-- | Exercise both slots and wait for actual GPU completion. The passes run
+-- twice and commit both sets of writes. Supply deterministic warm-up inputs.
+prewarmOffscreen :: Renderer -> [RenderPass] -> IO FrameReport
+prewarmOffscreen renderer passes = mask_ $ do
+  _ <- submitOffscreen renderer passes
+  _ <- submitOffscreen renderer passes
+  waitRenderer renderer
+  rendererLastReport renderer >>= maybe (throwIO (VulkanInvariantViolation "missing warm-up report")) pure
+
+-- | Copy a target's last committed color version, including any writes in
+-- this submission. Use an empty pass list to read an already rendered target.
+renderOffscreenReadback :: Renderer -> [RenderPass] -> RenderTarget -> IO FramePixels
+renderOffscreenReadback renderer passes target =
+  submitOffscreenReadback renderer passes target >>= awaitReadback renderer
+
+-- | Submit a capture and return a ticket without waiting for this draw.
+-- A later frame may overwrite the target immediately after submission.
+submitOffscreenReadback :: Renderer -> [RenderPass] -> RenderTarget -> IO Readback
+submitOffscreenReadback renderer passes target = do
+  (_, result) <- submitTargets renderer passes (Just target)
+  maybe (throwIO (VulkanInvariantViolation "missing capture reservation")) pure result
+
+-- | Check the fence without waiting. A ready result includes the CPU copy.
+pollReadback :: Renderer -> Readback -> IO (Maybe FramePixels)
+pollReadback renderer ticket = mask_ $ do
+  requireTicket renderer ticket
+  ready <- completedPixels ticket
+  case ready of
+    Just _ -> pure ready
+    Nothing -> do
+      pollThrough (rendererQueue renderer) (readbackSubmission ticket)
+      completedPixels ticket
+
+-- | Wait through this submission. The same ticket can be read repeatedly.
+awaitReadback :: Renderer -> Readback -> IO FramePixels
+awaitReadback renderer ticket = mask_ $ do
+  requireTicket renderer ticket
+  waitThrough (rendererQueue renderer) (readbackSubmission ticket)
+  completedPixels ticket >>= maybe (throwIO (VulkanInvariantViolation "missing completed capture")) pure
+
+requireTicket :: Renderer -> Readback -> IO ()
+requireTicket renderer ticket = do
+  requireRenderer renderer
+  unless (readbackOwner ticket == rendererOwner renderer) (throwIO ForeignResource)
+
+submitTargets :: Renderer -> [RenderPass] -> Maybe RenderTarget -> IO (Word64, Maybe Readback)
+submitTargets renderer passes destination = mask_ $ do
+  requireRenderer renderer
+  let queue = rendererQueue renderer
+  flight <- nextSubmission queue
+  start <- getMonotonicTimeNSec
+  (prepared, _) <- preparePasses renderer flight passes Nothing (maybeToList destination)
+  capture <- forM destination $ \(RenderTarget handle) -> do
+    target <- resolve renderer handle
+    buffer <- captureFor renderer flight (offscreenFormat target) (offscreenWidth target) (offscreenHeight target)
+    pure (target, buffer)
+  end <- getMonotonicTimeNSec
+  let copy = forM_ capture (uncurry (copyTarget renderer flight))
+  let pixels = snd <$> capture
+  submitting renderer $ do
+    stats <- encodePasses renderer flight prepared Nothing copy
+    encoded <- getMonotonicTimeNSec
+    submitFrame queue flight Nothing pixels (end - start) 0 (encoded - end) stats
     commitTargets prepared
+    pure (submissionId flight, captureTicket <$> pixels)
 
--- | Metrics for the most recently collected graphics submission.
+captureFor :: Renderer -> Submission -> Word32 -> Word32 -> Word32 -> IO Capture
+captureFor renderer flight = prepareCapture (rendererOwner renderer) (submissionId flight) (frameStaging flight)
+
+-- A partial command recording or a failed submission must not allow another
+-- use of a possibly signaled semaphore or a query pool in the wrong phase.
+submitting :: Renderer -> IO a -> IO a
+submitting renderer action = action `onException` writeIORef (rendererHealth renderer) Faulted
+
+-- | Metrics for the most recently collected submission, windowed or offscreen.
 rendererLastMetrics :: Renderer -> IO (Maybe FrameMetrics)
-rendererLastMetrics renderer = readIORef (rendererCompletedMetrics renderer)
+rendererLastMetrics renderer = fmap reportMetrics <$> rendererLastReport renderer
 
--- | Sequence number assigned after a successful window frame submission.
+rendererLastReport :: Renderer -> IO (Maybe FrameReport)
+rendererLastReport = latestReport . rendererQueue
+
+-- | Collect signaled submissions, then return up to the newest 512 unread
+-- reports in order. A gap in 'frameSubmissionIndex' identifies dropped history.
+drainReports :: Renderer -> IO [FrameReport]
+drainReports renderer = mask_ (requireRenderer renderer >> takeReports (rendererQueue renderer))
+
+-- | Sequence number of the latest successful submission, or zero initially.
 rendererLastSubmission :: Renderer -> IO Word64
-rendererLastSubmission = readIORef . rendererSubmissionIndex
+rendererLastSubmission = latestSubmission . rendererQueue
 
--- | Wait for pending graphics work and collect its timestamps. Swapchain
--- presentation uses its own completion tracking within the renderer scope.
+-- | Wait for all pending graphics work and collect its timestamps and captures.
+-- Swapchain presentation has separate completion tracking.
 waitRenderer :: Renderer -> IO ()
-waitRenderer renderer = mask_ (requireRenderer renderer >> awaitDraw renderer)
+waitRenderer renderer = mask_ (requireRenderer renderer >> waitAll (rendererQueue renderer))
 
 render :: Renderer -> [RenderPass] -> Frame -> Bool -> IO (FrameStatus, Maybe FramePixels)
 render renderer passes frame wantsPixels = mask_ $ do
   requireRenderer renderer
-  waitStart <- getMonotonicTimeNSec
-  awaitDraw renderer
-  waitEnd <- getMonotonicTimeNSec
-  size <- windowFramebufferSize (rendererWindow renderer)
+  size <- case rendererDestination renderer of
+    Windowed window -> windowFramebufferSize window
+    Offscreen _ -> throwIO NoPresentationSurface
   generation <- selectGeneration renderer size
   case generation of
     Nothing -> pure (FrameMinimized, Nothing)
     Just ready -> do
+      flight <- nextSubmission (rendererQueue renderer)
       prepareStart <- getMonotonicTimeNSec
-      (targetPasses, geometry) <- preparePasses renderer (surfaceFormat (generationConfig ready)) passes frame
-      staging <- if wantsPixels then Just <$> readbackBuffer renderer ready else pure Nothing
+      let config = generationConfig ready
+      (targetPasses, final) <- preparePasses renderer flight passes (Just (surfaceFormat config, frame)) []
+      geometry <- maybe (throwIO (VulkanInvariantViolation "missing final pass")) pure final
+      staging <- if wantsPixels then do
+          unless (surfaceUsage config .&. VK_IMAGE_USAGE_TRANSFER_SRC_BIT /= 0) (throwIO SurfaceReadbackUnavailable)
+          Just <$> captureFor renderer flight (surfaceFormat config) (surfaceWidth config) (surfaceHeight config)
+        else pure Nothing
       prepareEnd <- getMonotonicTimeNSec
-      let metrics = FrameMetrics (prepareEnd - prepareStart) (waitEnd - waitStart) 0 0 0 Nothing 0
-      (renderReady renderer ready targetPasses frame geometry staging metrics)
-        `onException` writeIORef (rendererHealth renderer) Faulted
+      submitting renderer $
+        renderReady renderer flight ready targetPasses frame geometry staging (prepareEnd - prepareStart)
 
 selectGeneration :: Renderer -> (Int, Int) -> IO (Maybe Generation)
 selectGeneration renderer size@(width, height)
@@ -570,7 +669,7 @@ selectGeneration renderer size@(width, height)
           case config of
             Nothing -> pure Nothing
             Just surface -> do
-              retireGeneration renderer
+              forM_ current $ \_ -> waitAll (rendererQueue renderer) >> retireGeneration renderer
               scope <- newScope (cleanupAllowed (sessionCleanup session))
               generation <- openGeneration renderer scope size surface `onException` closeScope scope
               writeIORef (rendererGeneration renderer) (Just generation)
@@ -581,10 +680,10 @@ openGeneration :: Renderer -> Scope -> (Int, Int) -> SurfaceConfig -> IO Generat
 openGeneration renderer scope size config = do
   let session = rendererSession renderer
   swapchain <- createSwapchain scope session config
-  depth <- own scope (createImageWithView session (surfaceWidth config) (surfaceHeight config) VK_FORMAT_D32_SFLOAT
+  depth <- makePair $ own scope (createImageWithView session (surfaceWidth config) (surfaceHeight config) VK_FORMAT_D32_SFLOAT
     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT VK_IMAGE_ASPECT_DEPTH_BIT) (destroyImageWithView session)
   pipelines <- pipelinesFor renderer (surfaceFormat config)
-  Generation size config swapchain depth pipelines scope <$> newIORef Nothing
+  pure (Generation size config swapchain depth pipelines scope)
 
 pipelinesFor :: Renderer -> Word32 -> IO Pipelines
 pipelinesFor renderer format = mask_ $ do
@@ -598,71 +697,73 @@ pipelinesFor renderer format = mask_ $ do
   where
     key = fromIntegral format
 
-awaitDraw :: Renderer -> IO ()
-awaitDraw renderer = awaitGpu renderer >>= \pending -> when pending (collectMetrics renderer)
-
-awaitGpu :: Renderer -> IO Bool
-awaitGpu renderer = do
-  let session = rendererSession renderer
-  acquired <- readIORef (rendererAcquirePending renderer)
-  when acquired $ do
-    waitFence session WindowSystemOperation (rendererAcquireFence renderer)
-    writeIORef (rendererAcquirePending renderer) False
-  pending <- readIORef (rendererDrawPending renderer)
-  when pending $ do
-    waitFence session QueueSubmission (rendererDrawFence renderer)
-    writeIORef (rendererDrawPending renderer) False
-  pure pending
-
 data DrawStyle
   = SimpleTexture !ResidentTexture
   | MaterialDraw !VkPipeline ![ResidentTexture] !Word32
 
 data PreparedWorld
   = PreparedWorld !(NonEmpty ResidentMesh) !DrawStyle !Mat4
-  | PreparedInstances !ResidentVertexStream !ResidentVertexStream !DrawStyle !Mat4
+  | PreparedInstances !ResidentVertexStream !InstanceSource !DrawStyle !Mat4
+
+data InstanceSource = StaticInstances !ResidentVertexStream | FrameInstances !Word64 !Word32
+
 data PreparedOverlay = PreparedOverlay !DrawStyle !(Maybe ClipRect) !Word32 !Word32
 
 data Prepared = Prepared
-  ![PreparedWorld] !(Maybe MappedBuffer) ![PreparedOverlay] ![PreparedOverlay] !(Maybe ParameterBuffer)
+  ![PreparedWorld] !(Maybe MappedBuffer) ![PreparedOverlay] ![PreparedOverlay] !(Maybe ParameterBuffer) !(Maybe MappedBuffer)
 
 data PreparedTargetPass = PreparedTargetPass !ResidentTarget !TargetPass !Color !Prepared
 
-preparePasses :: Renderer -> Word32 -> [RenderPass] -> Frame -> IO ([PreparedTargetPass], Prepared)
-preparePasses renderer finalFormat passes final = do
+preparePasses :: Renderer -> Submission -> [RenderPass] -> Maybe (Word32, Frame) -> [RenderTarget]
+              -> IO ([PreparedTargetPass], Maybe Prepared)
+preparePasses renderer flight passes final copies = do
   targets <- traverse (resolveTarget . passTarget) passes
   readSets <- traverse (traverse resolveTarget . sampledTargets) (map passFrame passes)
-  finalReads <- traverse resolveTarget (sampledTargets final)
+  finalReads <- traverse resolveTarget (maybe [] (sampledTargets . snd) final ++ copies)
   let resident = IntMap.fromList (targets ++ concat readSets ++ finalReads)
   existing <- traverse (readIORef . offscreenVersion) resident
   let inputs = zipWith (\(key, _) sampled -> PassInput key (map fst sampled)) targets readSets
   (planned, _) <- either (throwIO . InvalidPass) pure $
     planPasses (IntMap.mapMaybe id existing) inputs (map fst finalReads)
   uniformWrites <- newIORef (0, [])
-  let frames = zip (map (offscreenFormat . snd) targets) (map passFrame passes) ++ [(finalFormat, final)]
-  (total, geometry) <- prepareGeometry renderer uniformWrites 0 frames
+  streams <- newIORef (0, [])
+  let frames = zip (map (offscreenFormat . snd) targets) (map passFrame passes) ++ maybeToList final
+  (total, geometry) <- prepareGeometry renderer uniformWrites streams 0 frames
   vertexBuffer <- if total == 0 then pure Nothing else Just <$>
-    overlayBuffer renderer (fromIntegral total * fromIntegral vertexStride)
+    frameVertices flight (fromIntegral total * fromIntegral vertexStride)
   (uniformSize, uniformData) <- readIORef uniformWrites
   parameters <- if uniformSize == 0
     then pure Nothing
-    else Just <$> packParameters renderer uniformSize uniformData
-  allGeometry <- traverse (pack vertexBuffer parameters) geometry
-  case splitAt (length passes) allGeometry of
-    (offscreen, [presented]) -> pure
-      (zipWith3 toPass (zip targets planned) passes offscreen, presented)
+    else Just <$> packParameters flight uniformSize uniformData
+  (streamSize, streamData) <- readIORef streams
+  instanceBuffer <- if streamSize == 0 then pure Nothing else do
+    mapped <- frameInstances flight streamSize
+    forM_ streamData $ \(offset, writeRecords) ->
+      writeRecords (mappedAddress mapped `plusPtr` fromIntegral offset)
+    pure (Just mapped)
+  allGeometry <- traverse (pack vertexBuffer parameters instanceBuffer) geometry
+  let (offscreen, output) = splitAt (length passes) allGeometry
+  presented <- case (final, output) of
+    (Nothing, []) -> pure Nothing
+    (Just _, [prepared]) -> pure (Just prepared)
     _ -> throwIO (VulkanInvariantViolation "prepared passes do not match frame")
+  pure (zipWith3 toPass (zip targets planned) passes offscreen, presented)
   where
     passTarget (RenderPass target _) = target
     passFrame (RenderPass _ frame) = frame
     toPass ((_, target), plan) (RenderPass _ frame) = PreparedTargetPass target plan (frameClear frame)
-    resolveTarget (RenderTarget resource@(Resource _ key _)) = (,) key <$> resolve renderer resource
-    pack buffer parameters (world, backgroundGroups, foregroundGroups) = do
-      forM_ buffer $ \mapped ->
-        forM_ (backgroundGroups ++ foregroundGroups) $ \(PreparedOverlay _ _ first _, vertices) ->
-          pokeVertices (mappedAddress mapped `plusPtr` (fromIntegral first * vertexStride)) vertices
-      pure (Prepared world buffer (combineAdjacent (map fst backgroundGroups))
-        (combineAdjacent (map fst foregroundGroups)) parameters)
+    resolveTarget (RenderTarget resource@(Resource _ key _ _)) = (,) key <$> resolve renderer resource
+    pack buffer parameters instanceBuffer (Geometry world first frame background foreground) = do
+      forM_ buffer $ \mapped -> do
+        let start = mappedAddress mapped `plusPtr` (fromIntegral first * vertexStride)
+        next <- packBatches start (backgroundBatches frame)
+        _ <- packBatches next (frameOverlay frame)
+        pure ()
+      pure (Prepared world buffer background foreground parameters instanceBuffer)
+    packBatches ptr [] = pure ptr
+    packBatches ptr (batch : rest) = do
+      next <- appendVertices ptr (batchVertices batch)
+      packBatches next rest
 
 sampledTargets :: Frame -> [RenderTarget]
 sampledTargets frame =
@@ -674,6 +775,10 @@ sampledTargets frame =
     worldTextures (WorldMeshes _ texture _) = maybe [] pure texture
     worldTextures (WorldMeshesWith _ _ (ShaderInputs textures _) _) = map snd textures
     worldTextures (WorldInstances _ _ _ (ShaderInputs textures _) _) = map snd textures
+    worldTextures (WorldStream _ [] _ _ _) = []
+    worldTextures (WorldStream _ _ _ (ShaderInputs textures _) _) = map snd textures
+    worldTextures (WorldGenerate _ 0 _ _ _ _) = []
+    worldTextures (WorldGenerate _ _ _ _ (ShaderInputs textures _) _) = map snd textures
     overlayTextures (OverlayBatch texture _) = maybe [] pure texture
     overlayTextures (ClippedOverlay _ texture _) = maybe [] pure texture
     overlayTextures (OverlayBatchWith _ _ (ShaderInputs textures _) _) = map snd textures
@@ -685,63 +790,101 @@ backgroundBatches :: Frame -> [OverlayBatch]
 backgroundBatches Frame{} = []
 backgroundBatches FrameWithBackground{frameBackground = background} = background
 
+type StreamWrites = IORef (Word64, [(Word64, Ptr () -> IO ())])
 type UniformWrites = IORef (Word64, [(Word32, [Vec4])])
-type OverlayGeometry = [(PreparedOverlay, [Vertex])]
+data Geometry = Geometry ![PreparedWorld] !Word32 !Frame ![PreparedOverlay] ![PreparedOverlay]
 
-prepareGeometry :: Renderer -> UniformWrites -> Word32 -> [(Word32, Frame)]
-                -> IO (Word32, [([PreparedWorld], OverlayGeometry, OverlayGeometry)])
-prepareGeometry _ _ first [] = pure (first, [])
-prepareGeometry renderer uniforms first ((format, frame) : rest) = do
+prepareGeometry :: Renderer -> UniformWrites -> StreamWrites -> Word32 -> [(Word32, Frame)]
+                -> IO (Word32, [Geometry])
+prepareGeometry _ _ _ first [] = pure (first, [])
+prepareGeometry renderer uniforms streams first ((format, frame) : rest) = do
   let nativeMesh (Mesh resource) = resolve renderer resource
   let simple meshes texture matrix =
         PreparedWorld <$> traverse nativeMesh meshes <*> (SimpleTexture <$> resolveTexture renderer texture) <*> pure matrix
   let material meshes program inputs matrix =
         PreparedWorld <$> traverse nativeMesh meshes
           <*> prepareStyle renderer format uniforms (WorldRole MeshVertices) program inputs <*> pure matrix
-  world <- forM (frameWorld frame) $ \draw -> case draw of
+  let stream (InstanceTemplate corners) count writer program inputs matrix = do
+        unless (validStreamCount count) (throwIO InvalidInstances)
+        (offset, pending) <- readIORef streams
+        let bytes = fromIntegral count * fromIntegral instanceStride
+        when (offset > fromIntegral (maxBound :: Int) - bytes) (throwIO InvalidInstances)
+        writeIORef streams (offset + bytes, (offset, writer) : pending)
+        PreparedInstances <$> resolve renderer corners <*> pure (FrameInstances offset (fromIntegral count))
+          <*> prepareStyle renderer format uniforms (WorldRole InstancedCorners) program inputs <*> pure matrix
+  let hasGeometry (WorldStream _ [] _ _ _) = False
+      hasGeometry (WorldGenerate _ 0 _ _ _ _) = False
+      hasGeometry _ = True
+  world <- forM (filter hasGeometry (frameWorld frame)) $ \draw -> case draw of
     WorldDraw mesh texture matrix -> simple (mesh :| []) texture matrix
     WorldDrawWith mesh program inputs matrix -> material (mesh :| []) program inputs matrix
     WorldMeshes meshes texture matrix -> simple meshes texture matrix
     WorldMeshesWith meshes program inputs matrix -> material meshes program inputs matrix
     WorldInstances (InstanceTemplate corners) (Instances records) program inputs matrix ->
-      PreparedInstances <$> resolve renderer corners <*> resolve renderer records
+      PreparedInstances <$> resolve renderer corners <*> (StaticInstances <$> resolve renderer records)
         <*> prepareStyle renderer format uniforms (WorldRole InstancedCorners) program inputs <*> pure matrix
+    WorldStream template records program inputs matrix ->
+      stream template (length records) (writeList records) program inputs matrix
+    GeneratedWorld template count _ writer program inputs matrix ->
+      stream template count writer program inputs matrix
   (afterBackground, underlay) <- prepareOverlay renderer format uniforms first (backgroundBatches frame)
   (afterFrame, groups) <- prepareOverlay renderer format uniforms afterBackground (frameOverlay frame)
-  (total, following) <- prepareGeometry renderer uniforms afterFrame rest
-  pure (total, (world, underlay, groups) : following)
+  (total, following) <- prepareGeometry renderer uniforms streams afterFrame rest
+  pure (total, Geometry world first frame underlay groups : following)
 
-prepareOverlay :: Renderer -> Word32 -> UniformWrites -> Word32 -> [OverlayBatch] -> IO (Word32, [(PreparedOverlay, [Vertex])])
-prepareOverlay renderer format uniforms first batches = case batches of
-  [] -> pure (first, [])
-  batch : rest -> do
-    let simple texture = SimpleTexture <$> resolveTexture renderer texture
-    let (style, clip, vertices) = case batch of
-          OverlayBatch texture values -> (simple texture, Nothing, values)
-          ClippedOverlay rectangle texture values -> (simple texture, Just rectangle, values)
-          OverlayBatchWith rectangle material inputs values ->
-            (prepareStyle renderer format uniforms OverlayRole material inputs, rectangle, values)
-    let count = length vertices
-    when (count `mod` 3 /= 0) (throwIO (InvalidOverlayVertexCount count))
-    when (toInteger count + toInteger first > toInteger (maxBound :: Word32)) (throwIO OverlayTooLarge)
-    if count == 0 then prepareOverlay renderer format uniforms first rest else do
-      resident <- style
-      let amount = fromIntegral count
-      (total, groups) <- prepareOverlay renderer format uniforms (first + amount) rest
-      pure (total, (PreparedOverlay resident clip first amount, vertices) : groups)
+-- Validation and packing share one traversal. A failure modifies only a safe
+-- slot's scratch bytes, before any command is recorded or target committed.
+writeList :: [InstanceData] -> Ptr () -> IO ()
+writeList [] _ = pure ()
+writeList (record : rest) ptr = do
+  writeRecord ptr record
+  writeList rest (ptr `plusPtr` instanceStride)
 
-combineAdjacent :: [PreparedOverlay] -> [PreparedOverlay]
-combineAdjacent draws = case draws of
-  [] -> []
-  first : rest -> combine first rest
+{-# INLINE writeGenerated #-}
+writeGenerated :: Int -> (Int -> InstanceData) -> Ptr () -> IO ()
+writeGenerated count generate = go 0
   where
-    combine current [] = [current]
-    combine current@(PreparedOverlay (SimpleTexture texture) clip first count)
-        (next@(PreparedOverlay (SimpleTexture nextTexture) nextClip _ nextCount) : rest)
-      | residentDescriptor texture == residentDescriptor nextTexture && clip == nextClip =
-          combine (PreparedOverlay (SimpleTexture texture) clip first (count + nextCount)) rest
-      | otherwise = current : combine next rest
-    combine current (next : rest) = current : combine next rest
+    go !i ptr
+      | i == count = pure ()
+      | otherwise = do
+          writeRecord ptr (generate i)
+          go (i+1) (ptr `plusPtr` instanceStride)
+
+{-# INLINE writeRecord #-}
+writeRecord :: Ptr () -> InstanceData -> IO ()
+writeRecord ptr record
+  | finiteInstance record = pokeInstance ptr record
+  | otherwise = throwIO InvalidInstances
+
+batchVertices :: OverlayBatch -> [Vertex]
+batchVertices batch = case batch of
+  OverlayBatch _ values -> values
+  ClippedOverlay _ _ values -> values
+  OverlayBatchWith _ _ _ values -> values
+
+-- Keep the original batch lists as the packing source and retain only the
+-- merged draw ranges. Never reorder transparent draws across a style change.
+prepareOverlay :: Renderer -> Word32 -> UniformWrites -> Word32 -> [OverlayBatch] -> IO (Word32, [PreparedOverlay])
+prepareOverlay renderer format uniforms = go []
+  where
+    go !groups !first [] = pure (first, reverse groups)
+    go !groups !first (batch : rest) = do
+      let count = length (batchVertices batch)
+      when (count `mod` 3 /= 0) (throwIO (InvalidOverlayVertexCount count))
+      when (count > fromIntegral (maxBound - first)) (throwIO OverlayTooLarge)
+      if count == 0 then go groups first rest else do
+        let add clip style = go (append style clip first amount groups) (first + amount) rest
+            amount = fromIntegral count
+            simple clip texture = resolveTexture renderer texture >>= add clip . SimpleTexture
+        case batch of
+          OverlayBatch texture _ -> simple Nothing texture
+          ClippedOverlay rectangle texture _ -> simple (Just rectangle) texture
+          OverlayBatchWith clip material inputs _ ->
+            prepareStyle renderer format uniforms OverlayRole material inputs >>= add clip
+    append (SimpleTexture texture) clip _ count (PreparedOverlay previous@(SimpleTexture other) old start n : rest)
+      | residentDescriptor texture == residentDescriptor other && clip == old =
+          PreparedOverlay previous old start (n + count) : rest
+    append style clip first count groups = PreparedOverlay style clip first count : groups
 
 data DrawRole = WorldRole !VertexInput | OverlayRole
 
@@ -749,7 +892,7 @@ prepareStyle :: Renderer -> Word32 -> UniformWrites -> DrawRole -> Material -> S
 prepareStyle renderer format writes role (Material resource) (ShaderInputs textures parameters) = do
   material <- resolve renderer resource
   let mode = residentMode material
-  let isWorld = mode `elem` [WorldDepth, WorldAlpha, WorldAdditive]
+  let isWorld = mode `elem` [WorldDepth, WorldDepthLessOrEqual, WorldAlpha, WorldAdditive]
   let (world, vertexInput) = case role of
         WorldRole input -> (True, input)
         OverlayRole -> (False, MeshVertices)
@@ -768,9 +911,9 @@ prepareStyle renderer format writes role (Material resource) (ShaderInputs textu
   pipeline <- materialPipelineFor renderer format vertexInput material
   pure (MaterialDraw pipeline textures' dynamicOffset)
 
-packParameters :: Renderer -> Word64 -> [(Word32, [Vec4])] -> IO ParameterBuffer
-packParameters renderer required writes = do
-  resource@(ParameterBuffer mapped _) <- parameterBuffer renderer required
+packParameters :: Submission -> Word64 -> [(Word32, [Vec4])] -> IO ParameterBuffer
+packParameters flight required writes = do
+  resource@(ParameterBuffer mapped _) <- frameParameters flight required
   let base = mappedAddress mapped
   fillBytes base 0 (fromIntegral required)
   forM_ writes $ \(start, values) ->
@@ -782,107 +925,44 @@ packParameters renderer required writes = do
       pokeByteOff base (offset + 12) w
   pure resource
 
-parameterBuffer :: Renderer -> Word64 -> IO ParameterBuffer
-parameterBuffer renderer required = mask_ $ do
-  previous <- readIORef (rendererParameterBuffer renderer)
-  case previous of
-    Just resource@(ParameterBuffer mapped _) | bufferCapacity (mappedBuffer mapped) >= required -> pure resource
-    _ -> do
-      let capacity = maybe (max required 65536) (max required . (* 2) . capacityOf) previous
-      mapped <- createMappedBuffer session capacity VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
-      descriptor <- describeParameters session (rendererBindings renderer) (mappedBuffer mapped)
-        `onException` destroyMappedBuffer session mapped
-      let replacement = ParameterBuffer mapped descriptor
-      writeIORef (rendererParameterBuffer renderer) (Just replacement)
-      mapM_ (destroyParameterBuffer renderer) previous
-      pure replacement
-  where
-    session = rendererSession renderer
-    capacityOf (ParameterBuffer mapped _) = bufferCapacity (mappedBuffer mapped)
-
-destroyParameterBuffer :: Renderer -> ParameterBuffer -> IO ()
-destroyParameterBuffer renderer (ParameterBuffer mapped descriptor) =
-  releaseWhenAllowed (sessionCleanup session) $
-    freeDescriptor session (rendererBindings renderer) descriptor `finally` destroyMappedBuffer session mapped
-  where
-    session = rendererSession renderer
-
-overlayBuffer :: Renderer -> Word64 -> IO MappedBuffer
-overlayBuffer renderer required = mask_ $ do
-  old <- readIORef (rendererOverlayBuffer renderer)
-  case old of
-    Just buffer | bufferCapacity (mappedBuffer buffer) >= required -> pure buffer
-    _ -> do
-      let session = rendererSession renderer
-      let initial = 65536
-      let capacity = maybe (max required initial) (max required . (* 2) . bufferCapacity . mappedBuffer) old
-      replacement <- createMappedBuffer session capacity VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
-      writeIORef (rendererOverlayBuffer renderer) (Just replacement)
-      mapM_ (destroyMappedBuffer session) old
-      pure replacement
-
-readbackBuffer :: Renderer -> Generation -> IO MappedBuffer
-readbackBuffer renderer generation = do
-  let config = generationConfig generation
-  unless (surfaceUsage config .&. VK_IMAGE_USAGE_TRANSFER_SRC_BIT /= 0) (throwIO SurfaceReadbackUnavailable)
-  existing <- readIORef (generationReadback generation)
-  case existing of
-    Just buffer -> pure buffer
-    Nothing -> do
-      let session = rendererSession renderer
-      let bytes = fromIntegral (surfaceWidth config) * fromIntegral (surfaceHeight config) * 4
-      buffer <- own (generationScope generation) (createMappedBuffer session bytes VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-        (destroyMappedBuffer session)
-      writeIORef (generationReadback generation) (Just buffer)
-      pure buffer
-
-renderReady :: Renderer -> Generation -> [PreparedTargetPass] -> Frame -> Prepared -> Maybe MappedBuffer
-            -> FrameMetrics -> IO (FrameStatus, Maybe FramePixels)
-renderReady renderer generation passes frame geometry readback metrics = alloca $ \imageIndex -> do
-  resetFence session (rendererAcquireFence renderer)
-  acquired <- vkAcquireNextImageKHR fns (sessionDevice session) (swapchainHandle swapchain) acquireBudgetNSec
-    (rendererAvailable renderer) (rendererAcquireFence renderer) imageIndex
+renderReady :: Renderer -> Submission -> Generation -> [PreparedTargetPass] -> Frame -> Prepared
+            -> Maybe Capture -> Word64 -> IO (FrameStatus, Maybe FramePixels)
+renderReady renderer flight generation passes frame geometry capture prepareNSec = alloca $ \imageIndex -> do
+  acquireStart <- getMonotonicTimeNSec
+  acquired <- acquireImage queue flight swapchain acquireBudgetNSec imageIndex
   case acquired of
     VK_TIMEOUT -> pure (FrameDeferred, Nothing)
     VK_NOT_READY -> pure (FrameDeferred, Nothing)
     VK_ERROR_OUT_OF_DATE_KHR -> markResize >> pure (FrameRecreatePending, Nothing)
     _ -> do
       when (acquired /= VK_SUBOPTIMAL_KHR) (vkCheck "vkAcquireNextImageKHR" (pure acquired))
-      writeIORef (rendererAcquirePending renderer) True
       index <- peek imageIndex
       image <- lookupImage index (swapchainImages swapchain)
       waitPresentation session image
       encodeStart <- getMonotonicTimeNSec
-      recordCommands session commands (encodeFrame renderer generation image passes frame geometry readback)
+      let screen = (passStats (surfaceWidth config) (surfaceHeight config) geometry,
+            encodeFrame renderer flight generation image frame geometry capture)
+      stats <- encodePasses renderer flight passes (Just screen) (pure ())
       submitStart <- getMonotonicTimeNSec
-      resetFence session (rendererDrawFence renderer)
-      submitDraw session commands (rendererAvailable renderer) (presentSemaphore image) (rendererDrawFence renderer)
-      writeIORef (rendererDrawPending renderer) True
-      submission <- atomicModifyIORef' (rendererSubmissionIndex renderer) (\n -> (n+1, n+1))
+      submitFrame queue flight (Just (presentSemaphore image)) capture prepareNSec
+        (encodeStart - acquireStart) (submitStart - encodeStart) stats
       commitTargets passes
       presentStart <- getMonotonicTimeNSec
       shown <- present session swapchain image index
       presentEnd <- getMonotonicTimeNSec
-      writeIORef (rendererInFlightMetrics renderer) $ Just metrics
-        { frameEncodeNSec = submitStart - encodeStart
-        , frameSubmitNSec = presentStart - submitStart
-        , framePresentCallNSec = presentEnd - presentStart
-        , frameSubmissionIndex = submission
-        }
+      recordPresent flight (presentEnd - presentStart)
       when (acquired == VK_SUBOPTIMAL_KHR || shown == VK_SUBOPTIMAL_KHR || shown == VK_ERROR_OUT_OF_DATE_KHR) markResize
       status <- case shown of
         VK_SUBOPTIMAL_KHR -> pure FramePresented
         VK_ERROR_OUT_OF_DATE_KHR -> pure FrameRecreatePending
         _ -> vkCheck "vkQueuePresentKHR" (pure shown) >> pure FramePresented
-      pixels <- forM readback $ \buffer -> do
-        awaitDraw renderer
-        copyPixels (generationConfig generation) buffer
+      pixels <- traverse (awaitReadback renderer . captureTicket) capture
       pure (status, pixels)
   where
+    queue = rendererQueue renderer
     session = rendererSession renderer
-    fns = sessionFns session
+    config = generationConfig generation
     swapchain = generationSwapchain generation
-    commands = drawCommands (rendererCommandBuffers renderer)
     markResize = writeIORef (rendererResize renderer) True
     lookupImage index images = case drop (fromIntegral index) images of
       image : _ -> pure image
@@ -895,35 +975,78 @@ commitTargets :: [PreparedTargetPass] -> IO ()
 commitTargets = mapM_ $ \(PreparedTargetPass target plan _ _) ->
   case targetOutput plan of ImageVersion _ version -> writeIORef (offscreenVersion target) (Just version)
 
-encodeFrame :: Renderer -> Generation -> PresentImage -> [PreparedTargetPass] -> Frame -> Prepared -> Maybe MappedBuffer -> IO ()
-encodeFrame renderer generation image passes frame geometry readback = do
-  forM_ (rendererQuery renderer) $ \query -> do
-    vkCmdResetQueryPool fns commands query 0 2
-    vkCmdWriteTimestamp fns commands VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT query 0
-  forM_ passes (drawOffscreen renderer)
-  forM_ (planFrame (maybe False (const True) readback)) encode
-  forM_ (rendererQuery renderer) $ \query ->
-    vkCmdWriteTimestamp fns commands VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT query 1
+encodePasses :: Renderer -> Submission -> [PreparedTargetPass] -> Maybe (PassMetrics, IO ())
+             -> IO () -> IO [PassMetrics]
+encodePasses renderer flight targets final copy = do
+  let commands = submissionCommands flight
+  let telemetry = submissionMeasures flight
+  let passInfo pass@(PreparedTargetPass target _ _ geometry) =
+        (passStats (offscreenWidth target) (offscreenHeight target) geometry, drawOffscreen renderer flight pass)
+  let passes = map passInfo targets ++ maybeToList final
+  recordCommands (rendererSession renderer) commands $ do
+    beginMeasures telemetry commands (length passes)
+    forM_ (zip [0..] passes) $ \(index, (!_, draw)) -> do
+      beginPassMeasure telemetry commands index
+      draw
+      endPassMeasure telemetry commands index
+    copy
+    endMeasures telemetry commands
+  pure (map fst passes)
+
+passStats :: Word32 -> Word32 -> Prepared -> PassMetrics
+passStats width height (Prepared world _ background foreground _ _) =
+  Foldable.foldl' overlayCount (Foldable.foldl' overlayCount (Foldable.foldl' worldCount initial world) background) foreground
+  where
+    initial = PassMetrics Nothing 0 0 0 0 (fromIntegral width, fromIntegral height)
+    add draws streams instances triangles stats = stats
+      { passDrawCalls = passDrawCalls stats + draws
+      , passStreams = passStreams stats + streams
+      , passInstances = passInstances stats + instances
+      , passTriangles = passTriangles stats + triangles
+      }
+    worldCount stats (PreparedWorld meshes _ _) =
+      Foldable.foldl' (\total mesh -> add 1 0 0 (fromIntegral (residentIndexCount mesh) `div` 3) total) stats meshes
+    worldCount stats (PreparedInstances (ResidentVertexStream _ corners) source _ _) =
+      let (streams, count) = case source of
+            StaticInstances (ResidentVertexStream _ n) -> (0, n)
+            FrameInstances _ n -> (1, n)
+      in add 1 streams (fromIntegral count) (fromIntegral (corners `div` 3) * fromIntegral count) stats
+    overlayCount stats (PreparedOverlay _ clip _ count) = case scissor width height clip of
+      Nothing -> stats
+      Just _ -> add 1 0 0 (fromIntegral count `div` 3) stats
+
+copyTarget :: Renderer -> Submission -> ResidentTarget -> Capture -> IO ()
+copyTarget renderer flight target capture = do
+  let session = rendererSession renderer
+  let commands = submissionCommands flight
+  let image = imageHandle (ownedImage (residentTextureImage (offscreenColor target)))
+  let use before after = transitionImage session commands image VK_IMAGE_ASPECT_COLOR_BIT (ImageTransition before after)
+  use ShaderSampled CopySource
+  copyImageToBuffer session commands image (offscreenWidth target) (offscreenHeight target) (captureBuffer capture)
+  use CopySource ShaderSampled
+
+encodeFrame :: Renderer -> Submission -> Generation -> PresentImage -> Frame -> Prepared -> Maybe Capture -> IO ()
+encodeFrame renderer flight generation image frame geometry capture =
+  forM_ (planFrame (maybe False (const True) capture)) encode
   where
     session = rendererSession renderer
-    fns = sessionFns session
-    commands = drawCommands (rendererCommandBuffers renderer)
+    commands = submissionCommands flight
     config = generationConfig generation
-    depth = generationDepth generation
+    depth = byIndex (generationDepth generation) (submissionId flight)
     encode step = case step of
       TransitionColor use -> transitionImage session commands (presentImage image) VK_IMAGE_ASPECT_COLOR_BIT use
       TransitionDepth use -> transitionImage session commands (imageHandle (ownedImage depth)) VK_IMAGE_ASPECT_DEPTH_BIT use
-      DrawGeometry -> drawGeometry renderer (surfaceWidth config) (surfaceHeight config)
+      DrawGeometry -> drawGeometry renderer commands (surfaceWidth config) (surfaceHeight config)
         (presentView image) (ownedImageView depth) (generationPipelines generation)
         VK_ATTACHMENT_STORE_OP_DONT_CARE (frameClear frame) geometry
-      CopyColorToHost -> forM_ readback $ \target ->
+      CopyColorToHost -> forM_ capture $ \target ->
         copyImageToBuffer session commands (presentImage image)
-          (surfaceWidth config) (surfaceHeight config) (mappedBuffer target)
+          (surfaceWidth config) (surfaceHeight config) (captureBuffer target)
 
-drawOffscreen :: Renderer -> PreparedTargetPass -> IO ()
-drawOffscreen renderer (PreparedTargetPass target plan clear geometry) = do
+drawOffscreen :: Renderer -> Submission -> PreparedTargetPass -> IO ()
+drawOffscreen renderer flight (PreparedTargetPass target plan clear geometry) = do
   let session = rendererSession renderer
-  let commands = drawCommands (rendererCommandBuffers renderer)
+  let commands = submissionCommands flight
   let color = residentTextureImage (offscreenColor target)
   let depth = residentTextureImage (offscreenDepth target)
   let use image aspect before after =
@@ -931,15 +1054,15 @@ drawOffscreen renderer (PreparedTargetPass target plan clear geometry) = do
   let previous = maybe Discarded (const ShaderSampled) (targetPrevious plan)
   use color VK_IMAGE_ASPECT_COLOR_BIT previous ColorTarget
   use depth VK_IMAGE_ASPECT_DEPTH_BIT previous DepthTarget
-  drawGeometry renderer (offscreenWidth target) (offscreenHeight target)
+  drawGeometry renderer commands (offscreenWidth target) (offscreenHeight target)
     (ownedImageView color) (ownedImageView depth) (offscreenPipelines target)
     VK_ATTACHMENT_STORE_OP_STORE clear geometry
   use color VK_IMAGE_ASPECT_COLOR_BIT ColorTarget ShaderSampled
   use depth VK_IMAGE_ASPECT_DEPTH_BIT DepthTarget ShaderSampled
 
-drawGeometry :: Renderer -> Word32 -> Word32 -> VkImageView -> VkImageView -> Pipelines -> Word32
+drawGeometry :: Renderer -> VkCommandBuffer -> Word32 -> Word32 -> VkImageView -> VkImageView -> Pipelines -> Word32
              -> Color -> Prepared -> IO ()
-drawGeometry renderer width height colorView depthView pipelines depthStore clear (Prepared world overlay underlay draws parameters) =
+drawGeometry renderer commands width height colorView depthView pipelines depthStore clear (Prepared world overlay underlay draws parameters streams) =
   withInfo VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
     (attachment colorView VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL VK_ATTACHMENT_STORE_OP_STORE (colorFloats clear))
     $ \colorInfo -> withInfo VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
@@ -959,7 +1082,6 @@ drawGeometry renderer width height colorView depthView pipelines depthStore clea
     session = rendererSession renderer
     fns = sessionFns session
     bindings = rendererBindings renderer
-    commands = drawCommands (rendererCommandBuffers renderer)
     fullRect = rect2D 0 0 width height
     setScissor rect = withStruct rect (vkCmdSetScissor fns commands 0 1)
     bindPipeline = vkCmdBindPipeline fns commands VK_PIPELINE_BIND_POINT_GRAPHICS
@@ -971,11 +1093,16 @@ drawGeometry renderer width height colorView depthView pipelines depthStore clea
           bindVertices session commands (meshVertexBuffer mesh)
           vkCmdBindIndexBuffer fns commands (bufferHandle (meshIndexBuffer mesh)) 0 VK_INDEX_TYPE_UINT32
           vkCmdDrawIndexed fns commands (residentIndexCount mesh) 1 0 0 0
-      PreparedInstances (ResidentVertexStream corners cornerCount) (ResidentVertexStream records instanceCount) style matrix -> do
+      PreparedInstances (ResidentVertexStream corners cornerCount) source style matrix -> do
+        (records, offset, instanceCount) <- case source of
+          StaticInstances (ResidentVertexStream resident count) -> pure (resident, 0, count)
+          FrameInstances start count -> case streams of
+            Just buffer -> pure (mappedBuffer buffer, start, count)
+            Nothing -> throwIO (VulkanInvariantViolation "missing frame instance buffer")
         bindStyle (worldPipeline pipelines) style
         setTransform session bindings commands matrix
         withArray [bufferHandle corners, bufferHandle records] $ \buffers ->
-          withArray [0, 0] (vkCmdBindVertexBuffers fns commands 0 2 buffers)
+          withArray [0, offset] (vkCmdBindVertexBuffers fns commands 0 2 buffers)
         vkCmdDraw fns commands cornerCount instanceCount 0 0
     bindStyle simple style = case style of
       SimpleTexture texture -> do
@@ -1013,48 +1140,3 @@ scissor width height clip = case clip of
       startY = max 0 (toInteger y)
       endX = min (toInteger width) (toInteger x + toInteger w)
       endY = min (toInteger height) (toInteger y + toInteger h)
-
-collectMetrics :: Renderer -> IO ()
-collectMetrics renderer = do
-  inFlight <- atomicModifyIORef' (rendererInFlightMetrics renderer) (\metrics -> (Nothing, metrics))
-  forM_ inFlight $ \metrics -> do
-    gpu <- forM (rendererQuery renderer) $ \query -> allocaArray 2 $ \result -> do
-      vkCheck "vkGetQueryPoolResults" $
-        vkGetQueryPoolResults fns (sessionDevice session) query 0 2 16 (castPtr result) 8 VK_QUERY_RESULT_64_BIT
-      first <- peekElemOff result 0
-      lastTick <- peekElemOff result 1
-      let validBits = fromIntegral (adapterTimestampBits (sessionAdapter session))
-      let validMask = if validBits >= 64 then maxBound else bit validBits - 1 :: Word64
-      let ticks = (lastTick - first) .&. validMask
-      pure (fromIntegral ticks * realToFrac (adapterTimestampPeriodNSec (sessionAdapter session)))
-    writeIORef (rendererCompletedMetrics renderer) (Just metrics { frameGPUNSec = gpu })
-  where
-    session = rendererSession renderer
-    fns = sessionFns session
-
-copyPixels :: SurfaceConfig -> MappedBuffer -> IO FramePixels
-copyPixels config buffer = do
-  rgba <- if surfaceFormat config == VK_FORMAT_B8G8R8A8_UNORM
-    then BSI.create bytes $ \out -> do
-      -- Transfer from the mapped buffer in bulk. Channel conversion reads
-      -- the owned CPU bytes, which may have different cache properties.
-      copyBytes out (castPtr source) bytes
-      let wordsOut = castPtr out :: Ptr Word32
-          swap !index
-            | index == width * height = pure ()
-            | otherwise = do
-                bgra <- peekElemOff wordsOut index
-                -- Windows x64 is little endian. Keep green and alpha.
-                let pixel = (bgra .&. 0xff00ff00) .|.
-                      shiftL (bgra .&. 0x000000ff) 16 .|.
-                      shiftR (bgra .&. 0x00ff0000) 16
-                pokeElemOff wordsOut index pixel
-                swap (index + 1)
-      swap 0
-    else BS.packCStringLen (castPtr source, bytes)
-  pure (FramePixels width height rgba)
-  where
-    source = mappedAddress buffer
-    width = fromIntegral (surfaceWidth config)
-    height = fromIntegral (surfaceHeight config)
-    bytes = width * height * 4

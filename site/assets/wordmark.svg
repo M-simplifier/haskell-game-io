@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 -2 994 104" fill="#181916" fill-rule="evenodd">
+  <title>Haskell Game IO</title>
+  <path d="M0 0h19v40h41V0h19v100H60V57H19v43H0Z"/>
+  <path id="a" transform="translate(85)" d="M57 26h18v74H57V89C52 97 43 102 33 102 14 102 0 86 0 63S14 24 33 24c10 0 19 5 24 13ZM18 63c0 14 8 23 20 23s20-9 20-23-8-23-20-23-20 9-20 23Z"/>
+  <path transform="translate(164)" d="M1 77h18c1 8 7 11 16 11 8 0 13-3 13-8 0-6-6-7-19-10C12 67 4 60 4 47c0-14 12-23 30-23s30 9 31 24H47c0-6-5-10-14-10-7 0-12 3-12 8 0 4 4 6 18 9 19 4 27 10 27 23 0 15-12 24-32 24C15 102 2 93 1 77Z"/>
+  <path transform="translate(236)" d="M0 0h18v57l27-31h22L38 58l31 42H47L26 71l-8 9v20H0Z"/>
+  <path id="e" transform="translate(301)" d="M73 69H18c2 12 10 18 20 18 8 0 14-3 17-9h18c-4 15-17 24-36 24C15 102 0 86 0 63s16-39 37-39c24 0 39 18 36 45ZM18 56h37c-1-10-8-17-18-17s-17 6-19 17Z"/>
+  <path d="M381 0h18v100h-18Zm27 0h18v100h-18Z"/>
+  <path transform="translate(459)" d="M98 47v7c0 29-19 48-47 48C21 102 0 80 0 50S21-2 51-2c23 0 41 13 46 35H77C73 21 63 15 51 15c-19 0-31 14-31 35s13 35 32 35c14 0 24-8 26-22H49V47Z"/>
+  <use xlink:href="#a" x="476"/>
+  <path transform="translate(644)" d="M0 26h18v10c4-8 12-12 22-12 11 0 18 5 22 13 5-8 14-13 25-13 16 0 26 11 26 30v46H95V57c0-11-5-17-14-17S65 47 65 58v42H47V57c0-11-5-17-14-17s-15 7-15 18v42H0Z"/>
+  <use xlink:href="#e" x="462"/>
+  <path transform="translate(868)" d="M-1 0h19v100H-1Z"/>
+  <path transform="translate(892)" d="M51-2c29 0 51 22 51 52s-22 52-51 52S0 80 0 50 22-2 51-2ZM20 50c0 21 12 35 31 35s31-14 31-35-12-35-31-35-31 14-31 35Z"/>
+  <circle cx="943" cy="50" r="12" fill="#f44b29"/>
+</svg>

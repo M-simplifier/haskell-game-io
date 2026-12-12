@@ -3,309 +3,209 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="GCと純粋性があるHaskellで、なぜネイティブな描画・音声・入力が実現できるのか。FFI、メモリの所有権、別プロセスの音声、型付きシェーダーの実装をソースと実測から解説。">
-  <meta name="theme-color" content="#11251f">
-  <title>どうやってHaskellだけで？ — Haskell Game IO 技術解説</title>
+  <title>一枚の絵ができるまで — Haskell Game IO</title>
+  <meta name="description" content="Tidal Glass の一枚を手がかりに、入力、シェーダー、GPU での合成、音を Haskell でどう扱うかを紹介します。">
+  <meta name="theme-color" content="#f6f5ef">
+  <link rel="canonical" href="https://m-simplifier.github.io/haskell-game-io/implementation.html">
+  <link rel="alternate" hreflang="ja" href="https://m-simplifier.github.io/haskell-game-io/implementation.html">
+  <link rel="alternate" hreflang="en" href="https://m-simplifier.github.io/haskell-game-io/implementation-en.html">
+  <meta property="og:title" content="一枚の絵ができるまで — Haskell Game IO">
+  <meta property="og:description" content="Tidal Glass の一枚を手がかりに、入力、シェーダー、GPU での合成、音を Haskell でどう扱うかを紹介します。">
+  <meta property="og:image" content="https://m-simplifier.github.io/haskell-game-io/assets/eclipse.webp">
+  <meta property="og:url" content="https://m-simplifier.github.io/haskell-game-io/implementation.html">
+  <meta property="og:type" content="article">
   <link rel="icon" href="assets/game-io.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
-  <script src="implementation.js" defer></script>
+  <script defer src="game-io.js"></script>
 </head>
 <body>
-  <a class="skip-link" href="#main">本文へ移動</a>
-  <header class="masthead">
-    <div class="wrap header-inner">
-      <a class="wordmark" href="./">
-        <img src="assets/game-io.svg" alt="" width="32" height="32">
-        <span>Haskell Game IO</span>
-      </a>
-      <nav class="site-nav" aria-label="サイト内">
-        <a href="./#question">なぜ可能？</a>
-        <a href="./#how">その仕組み</a>
-        <a href="./#projects">動作例</a>
-        <a href="./#start">試してみる</a>
-        <a href="implementation.html" aria-current="page">技術解説</a>
-        <a href="https://github.com/M-simplifier/haskell-game-io">GitHub</a>
-      </nav>
-    </div>
+  <a class="skip" href="#main">本文へ進む</a>
+  <header class="mast wrap">
+    <a class="identity" aria-label="Haskell Game IO" href="./">
+      <img src="assets/game-io.svg" width="56" height="44" alt="">
+      <span>Haskell Game IO</span>
+    </a>
+    <nav aria-label="メインメニュー">
+      <a href="implementation.html" aria-current="page">技術解説</a>
+      <a href="./#start">試してみる</a>
+      <a class="out" href="https://github.com/M-simplifier/haskell-game-io">GitHub</a>
+      <a class="language" href="implementation-en.html" lang="en" hreflang="en" title="English">EN</a>
+    </nav>
   </header>
   <main id="main" tabindex="-1">
-    <header class="article-intro story-article-intro">
-      <div class="wrap">
-        <p class="eyebrow">UNDER THE HOOD / v0.1.0.0</p>
-        <h1>「Haskellで全部？」<br><em>仕組みを、見ていこう。</em></h1>
-        <p class="lede">GCのある純粋関数型言語が、どうやってWindowsを呼び、GPUのメモリを扱い、音を途切れさせずに届けるのか。答えは、特別な魔法ではなく、<strong>境界を正しく分ける設計</strong>にあります。</p>
-        <div class="article-intro-links"><a href="#overview">まず全体像を見る</a><a href="#memory">GCとメモリから読む</a><a href="#space">サンプルの一操作を追う</a></div>
+    <section class="article-intro wrap" id="overview">
+      <div class="section-index label"><span>Haskell Game IO</span> / 技術解説</div>
+      <h1>一枚の絵ができるまで</h1>
+      <p>飛び始めて8秒。海の上に開いた穴の奥に、金色の輪がのぞいています。この瞬間、GPU は穴の外に隠れた空まで描いています。</p>
+    </section>
+
+    <figure class="plates wrap">
+      <div class="plate-image">
+        <img id="plate" src="assets/throat.webp" alt="海上に開いた穴の奥を、金色の輪が回っています。" width="1600" height="900">
       </div>
-    </header>
-    <div class="wrap article-layout">
-      <nav class="article-contents" aria-label="技術解説の目次">
-        <details open>
-          <summary>このページの目次</summary>
-          <ol>
-            <li><a href="#overview">最初に全体像</a></li>
-            <li><a href="#memory">GCと4種類のメモリ</a></li>
-            <li><a href="#space">Spaceを押す</a></li>
-            <li><a href="#input">押下と解放を残す</a></li>
-            <li><a href="#shaders">GPUの計算を書く</a></li>
-            <li><a href="#gpu">GPUの完了を待つ</a></li>
-            <li><a href="#audio">音声の位置を指定する</a></li>
-            <li><a href="#ffi">Windowsを呼ぶ</a></li>
-            <li><a href="#assets">画像と文字を描く</a></li>
-            <li><a href="#validation">検証方法と実測値</a></li>
-          </ol>
-        </details>
+      <figcaption>
+        <div class="label">Tidal Glass &nbsp; / &nbsp; 08.00 s</div>
+        <p>合成の前と後を見比べてください。</p>
+        <div class="steps" aria-label="合成の段階" role="group">
+          <a href="assets/strait.webp" data-plate="Strait" data-alt="水面に空が映り込む海です。翼はまだありません。"><span>01</span>海 <i>Strait</i></a>
+          <a href="assets/orrery.webp" data-plate="Orrery" data-alt="赤い空に金色の輪が幾重にも重なっています。"><span>02</span>もうひとつの空 <i>Orrery</i></a>
+          <a href="assets/crossing.webp" data-plate="Crossing" data-alt="2枚を重ねて、手前に飛び手と光の縁を描き加えたところ。"><span>03</span>境界と翼 <i>Crossing</i></a>
+          <a href="assets/glow.webp" data-plate="Bloom" data-alt="明るい部分を残した低解像度の画像。"><span>04</span>明るい部分 <i>Bloom</i></a>
+          <a href="assets/throat.webp" data-plate="Final" data-alt="海上に開いた穴の奥を、金色の輪が回っています。" aria-current="true"><span>05</span>完成 <i>Final</i></a>
+        </div>
+        <p class="fine">中間画像は検査用に明るさを調整したものです。</p>
+      </figcaption>
+    </figure>
+
+    <div class="article wrap">
+      <nav class="summary" aria-label="もくじ">
+        <ol>
+          <li><a href="#gpu">2枚を重ねる</a></li>
+          <li><a href="#shaders">光の縁を描く</a></li>
+          <li><a href="#memory">画像を再利用する</a></li>
+          <li><a href="#input">時刻を決める</a></li>
+          <li><a href="#audio">音の位置を決める</a></li>
+          <li><a href="#ffi">Windows を呼ぶ</a></li>
+          <li><a href="#validation">実測値を読む</a></li>
+        </ol>
+        <a href="./#start">試してみる <span aria-hidden="true">↗</span></a>
       </nav>
-
-      <article class="article-body">
-        <section id="overview" aria-labelledby="overview-title" class="article-overview">
-          <p class="eyebrow">00 / THE BIG PICTURE</p>
-          <h2 id="overview-title">純粋なHaskellと、ネイティブな世界。その間に何がある？</h2>
-          <p>「純粋関数型」というのは、OSを呼べないという意味ではありません。<code>update</code>のような純粋関数で次の状態を計算し、実行すべき操作は<code>IO</code>で扱います。さらに<code>foreign import</code>でWindowsの公開ABIを呼べば、C言語で中継プログラムを書く必要はありません。</p>
-          <div class="overview-bands" role="group" aria-label="HaskellからネイティブAPIに到達するまでの3層">
-            <div><span>01 / HASKELL VALUES</span><strong>純粋な計算</strong><p>次のゲーム状態、描画計画、シェーダーの式</p></div>
-            <div><span>02 / HASKELL IO</span><strong>FFI・メモリ操作・同期</strong><p>アドレス、寿命、OSスレッド、GPUの完了待ち</p></div>
-            <div><span>03 / NATIVE APIS</span><strong>Win32・Vulkan・WASAPI</strong><p>OSとドライバーが画面・GPU・音声機器を動かす</p></div>
+      <article>
+        <section id="gpu">
+          <h2>どちらの景色が見えるか</h2>
+          <p>もう一度「海」を選んでみてください。翼も光の縁も消えます。次に「もうひとつの空」を選ぶと、金色の輪が画面いっぱいに広がります。どちらも同じ位置に置いたカメラで撮った絵です。</p>
+          <p>この2枚を重ねるのが <code>Crossing</code> です。海の場面を <code>Strait</code>、金色の空を <code>Orrery</code> と呼びます。それぞれの画像から、色と奥行きの両方を読みます。</p>
+          <pre class="sample" data-source="examples/tidal/Tidal.hs"><code>Layer Crossing RGBA16Float (scaled 1)
+  (compose optics view (flight character view shot) foreground
+    &lt;$&gt; colorOf Strait &lt;*&gt; depthOf Strait
+    &lt;*&gt; colorOf Orrery &lt;*&gt; depthOf Orrery)</code></pre>
+          <p>カメラから見て、穴の手前に物があれば、それを残します。穴の内側で、両方の景色が境界より奥にある画素だけ、向こう側の色と奥行きを採用します。その上で飛び手と縁を描くと、翼が境界の手前にあるのか、奥にあるのかも判定できます。</p>
+          <figure class="wipe">
+            <div class="comparison">
+              <img src="assets/crossing.webp" alt="海と金色の空を重ねた画像。" width="1600" height="900" loading="lazy">
+              <img src="assets/depth.webp" class="depth" alt="同じ絵の奥行き。近い翼が遠くの空より明るく映ります。" width="1600" height="900" loading="lazy">
+              <div class="wipe-line" aria-hidden="true"></div>
+              <input type="range" min="0" max="100" value="50" aria-label="左側に表示する奥行き画像の割合" hidden>
+            </div>
+            <figcaption>左は奥行き、右は色です。奥行きの画像では、近くにあるものほど明るく見えます。</figcaption>
+          </figure>
+          <p><code>&lt;$&gt;</code> と <code>&lt;*&gt;</code> で組み立てる <code>Recipe</code> を、ライブラリは2通りに読みます。まず、必要な画像の名前を集めて描く順番を決めます。実行時には、同じ式に実物のテクスチャーを渡します。描画のコードとは別に、依存関係をもう一度書く必要がありません。</p>
+          <h3>この一枚を分解する</h3>
+          <p><a href="./#start">ソースを取得</a>したら、PowerShell で次のコマンドを実行してください。新しくできた <code>layers</code> フォルダーの <code>index.html</code> を開くと、各段階の色と奥行き、描画回数を確認できます。</p>
+          <div class="shell">
+            <div class="shell-label"><span>PowerShell</span><button type="button" data-copy aria-live="polite" hidden>コピー</button></div>
+            <pre><code>cabal run gameio -- inspect --at 8 --views chase --size 1600x900 --out layers</code></pre>
           </div>
-          <p>だから「Haskellだけで」は、ゲーム側のロジック、ネイティブAPIを扱う部分、シェーダー生成、コーデック処理までHaskellで書いた、という意味です。<strong>GHCランタイムやOS、GPUドライバーが不要になった</strong>わけではありません。</p>
-          <p>ここから先は二つの道で読めます。低レベルの核心から知りたければ次のメモリの話へ。実際のゲームの流れから知りたければ、<a href="#space">Space一回で色と音が変わる例</a>へ進んでください。</p>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/tidal/Tidal.hs">Tidal.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Graphics/Aperture.hs">Aperture.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Graphics/Graph.hs">Graph.hs</a></div>
         </section>
-
-        <section id="memory" aria-labelledby="memory-title" class="article-memory">
-          <p class="eyebrow">00B / THE GC QUESTION</p>
-          <h2 id="memory-title">GCがあっても、すべてのメモリがGC任せではない。</h2>
-          <p>ここが一番大事な区別です。Haskell Game IOのメモリは、全部が同じ場所にあるわけではありません。<strong>誰が所有し、いつ安全に再利用できるか</strong>を領域ごとに決めます。</p>
-          <dl class="memory-regions">
-            <div><dt><span>01 / MANAGED</span>通常のHaskellヒープ</dt><dd>ゲームの状態やリストなど。GHCのGCが生存する値を追跡します。遅延評価によって使い終えた大きな列が残ることがあるため、必要な値を適切な時点で評価します。</dd></div>
-            <div><dt><span>02 / PINNED</span>PCMの連続バッファ</dt><dd><code>mallocForeignPtrArray</code>で移動しない領域を確保します。<code>withForeignPtr</code>でネイティブ側の使用中に寿命を保ちます。ここもGCと完全に無関係ではなく、<code>ForeignPtr</code>の到達可能性が関わります。</dd></div>
-            <div><dt><span>03 / EXPLICIT</span>VulkanのGPUメモリ</dt><dd>VulkanのAPIで確保し、明示的に破棄します。ただしCPUが呼び出しから戻っただけでは、GPUの仕事は終わりません。fenceで完了を確認してから更新・解放します。</dd></div>
-            <div><dt><span>04 / BORROWED</span>WASAPIの出力バッファ</dt><dd>OSから一定の期間だけ借りて書き込み、必ず機器へ返します。途中で例外が起きた場合の返却経路も用意します。所有者はHaskellのGCではなく音声APIです。</dd></div>
+        <section id="shaders">
+          <h2>光の縁はどう揺れるか</h2>
+          <p>穴の輪郭に沿って指を動かすと、半径が少しずつ変わります。大きなうねりを一周に3回、細かな揺れを19回。4つの波を重ね、時間とともに別々の速さでずらしています。</p>
+          <pre class="sample" data-source="examples/tidal/Tidal/Optics.hs"><code>radius :: S.Scalar l s -&gt; S.Scalar l s
+radius a =
+    0.97 + 0.111*sin (3*a+0.62*clock)
+         + 0.075*cos (5*a-0.89*clock)
+         + 0.033*sin (10*a+1.8*clock)
+         + 0.014*sin (19*a+1.47*clock)</code></pre>
+          <p><code>a</code> は中心から見た角度、<code>clock</code> は飛行の時刻です。頂点を縁に並べるときも、画素が穴の内側かどうかを決めるときも、同じ <code>radius</code> を使います。別々の式を調整して輪郭を合わせる手間が省けます。</p>
+          <p><code>S.Scalar l s</code> は GPU に渡す式です。型の <code>s</code> が頂点とフラグメントの計算を区別します。上の関数はどちらでも使えますが、画面上の座標 <code>FragmentCoordinates</code> を頂点の計算で読むと、型が合いません。ライブラリは組み立てた式を SPIR-V に変換し、Vulkan に渡します。</p>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/tidal/Tidal/Optics.hs">Optics.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Graphics/Surface.hs">Surface.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Graphics/Shader.hs">Shader.hs</a></div>
+        </section>
+        <section id="memory">
+          <h2>いつ画像を上書きできるか</h2>
+          <p>海面に金色の輪を映すため、水面を鏡にしてカメラを反対側に移します。まずその位置から輪を描き、<code>ReflectedOrrery</code> と名付けます。これを使って水面に映る景色 <code>Reflection</code> を描きます。海面を描き終えると、この画像を後の処理が読むことはありません。</p>
+          <p>下の線は、その画像を作るところから、最後に読むところまでを表します。<code>Crossing</code> を描く時点では、海も金色の空も読んでいる途中です。どちらの保存先にも、合成の結果を上書きできません。</p>
+          <figure class="lifetimes">
+            <table>
+              <thead><tr><th scope="col">画像</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th><th scope="col">5</th><th scope="col">6</th><th scope="col">7</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">ReflectedOrrery</th><td class="live"><span>●</span></td><td class="live"><span>●</span></td><td></td><td></td><td></td><td></td><td></td></tr>
+                <tr><th scope="row">Reflection</th><td></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td><td></td><td></td><td></td><td></td></tr>
+                <tr><th scope="row">Strait</th><td></td><td></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td><td></td><td></td></tr>
+                <tr><th scope="row">Orrery</th><td></td><td></td><td></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td><td></td><td></td></tr>
+                <tr><th scope="row">Crossing</th><td></td><td></td><td></td><td></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td></tr>
+                <tr><th scope="row">Bloom</th><td></td><td></td><td></td><td></td><td></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td></tr>
+                <tr><th scope="row">Final</th><td></td><td></td><td></td><td></td><td></td><td></td><td class="live"><span>●</span></td></tr>
+              </tbody>
+            </table>
+            <figcaption>列の数字は描画の順番です。画像を作る処理も、最後に読む処理も、線の長さに含めています。</figcaption>
+          </figure>
+          <p>最後に読んだ後なら、同じ寸法と形式の画像に場所を譲れます。この例では、反射用は縦横が半分、にじみ用は4分の1。使う時期は重なりませんが、大きさが違うので保存先を共有しません。</p>
+          <p>これは一枚をどう描くかの計画です。送信した仕事がいつ終わったかは GPU に確かめます。Haskell の関数が戻っても、GC がオブジェクトを回収しても、それだけでは GPU の仕事や画面への表示が終わったとは言えません。</p>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/renderer.md">描画負荷の比較</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/native/GameIO/Graphics/Compositor.hs">Compositor.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/native/GameIO/Graphics/Vulkan/Lifetime.hs">Lifetime.hs</a></div>
+        </section>
+        <section id="input">
+          <h2>カメラを替えても、飛ぶ位置は変わらない</h2>
+          <p>10秒ちょうど、飛び手は境界に着きます。背中を追うカメラは、まだ海の側にいます。反対側から撮ると、同じ時刻でも別の空が写ります。</p>
+          <p>飛行の更新は毎秒120回です。操舵の入力をどの更新で使ったか記録しておけば、撮影のたびに同じ動きをたどれます。たとえば毎秒30枚なら4回の更新ごと、60枚なら2回ごとに撮ります。どちらも10秒ちょうどで1,200回の更新を終えています。</p>
+          <p>2回の更新の間を撮るとき、<code>GameIO.Replay</code> はその前後の状態と、間をどこまで進んだかを返します。ゲーム側の <code>pose</code> が、位置や傾きを計算します。カメラの向きとズームは、こうして選んだ時刻の姿に適用します。</p>
+          <h3>画面を開かずに調べる</h3>
+          <p>プログラムや AI エージェントからは、下のコマンドで時刻と視点を指定できます。<code>trace</code> は1行に1件ずつ JSON を出力します。2件の <code>sample</code> の <code>position</code> と <code>camera</code> を比べてください。</p>
+          <div class="shell">
+            <div class="shell-label"><span>PowerShell</span><button type="button" data-copy aria-live="polite" hidden>コピー</button></div>
+            <pre><code>cabal run -v0 gameio -- trace --at 10 --views chase,reverse</code></pre>
+          </div>
+          <p>たとえば10秒の記録では <code>tick</code> はどちらも1,200、<code>soundFrame</code> は480,000。<code>camera.lens</code> は <code>chase</code> と <code>reverse</code> に分かれます。</p>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Replay.hs">Replay.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/tidal/Flight.hs">Flight.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/studio.md">コマンド一覧</a></div>
+        </section>
+        <section id="audio">
+          <h2>通過の瞬間に音を合わせる</h2>
+          <p>録画の曲は <i>Soundings</i>。海で聞こえた5つの音を、境界の向こうでもう一度聞いてみてください。音の上がり下がりが逆になります。</p>
+          <p>この音源は48 kHzのステレオです。10秒の位置は、左右のサンプルを1組として、先頭を0と数えた480,000番目にあたります。音声ミキサーはこの単位で命令を受け取れます。途中でバッファーを二つに分けても、音を鳴らす位置は変わりません。</p>
+          <p>実際にスピーカーから聞こえる時刻には、音声デバイスや再生環境の遅延も影響します。</p>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/tidal/Tidal/Sound.hs">Sound.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/audio-validation.md">音声試験</a></div>
+        </section>
+        <section id="ffi">
+          <h2>Haskell と Windows の境界</h2>
+          <p>ライブラリの実装には、シェーダーのコンパイラーや音声ミキサーも含め、Haskell を使っています。ウィンドウは Win32、描画は Vulkan、音声出力は WASAPI。Haskell の FFI で直接呼び出します。GHC のランタイムや自動生成される呼び出しコード、OS、GPU ドライバーも動作に必要です。</p>
+          <h3 id="space">Space キーを一度押すと</h3>
+          <p>小さなサンプル <code>getting-started</code> では、キーを押した順に状態を更新します。描画の合間に Space キーを押して離しても、押した記録が残ります。四角の明るさを切り替え、鳴らす音の数を一つ増やすのが次の行です。</p>
+          <pre class="sample" data-source="examples/GettingStarted.hs"><code>| key == spaceKey =
+    (model {bright = not (bright model)}, tones + 1)</code></pre>
+          <h3 id="assets">画像と文字を扱う</h3>
+          <p>PNG、JPEG、BMP の読み込みと PNG の書き出しも Haskell で行います。文字はフォントの輪郭から描きます。対応するのは TrueType と OpenType CFF 1 です。複雑な字形の置き換えや組み合わせが必要な言語には制限があります。</p>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/GettingStarted.hs">GettingStarted.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/design-contracts.md">設計上の約束</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/image-compatibility.md">画像の互換性</a></div>
+        </section>
+        <section id="validation">
+          <h2 id="performance">計測した時間の読み方</h2>
+          <p>9.00秒から11.00秒まで、<code>chase</code> カメラで毎秒60枚の時刻を指定し、121枚を画面に出さずに描きました。横軸は飛行中の時刻、縦軸は GPU が一枚を処理した時間です。</p>
+          <figure class="trace">
+            <div class="axis"><span>2 ms</span><span>GPU</span></div>
+            <div class="plot" data-start="9.00" data-fps="60">
+              <svg viewBox="0 0 120 2" role="img" aria-label="フレームごとの GPU 処理時間。最大 1.640 ミリ秒。" preserveAspectRatio="none">
+                <polyline points="0,1.500 1,1.452 2,1.493 3,1.465 4,1.487 5,1.478 6,1.457 7,1.525 8,1.457 9,1.522 10,1.461 11,1.530 12,1.463 13,1.530 14,1.463 15,1.544 16,1.456 17,1.524 18,1.463 19,1.532 20,1.464 21,1.523 22,1.462 23,1.510 24,1.483 25,1.514 26,1.613 27,1.490 28,1.602 29,1.484 30,1.581 31,1.473 32,1.543 33,1.485 34,1.554 35,1.479 36,1.561 37,1.473 38,1.534 39,1.489 40,1.557 41,1.480 42,1.531 43,1.486 44,1.547 45,1.481 46,1.537 47,1.640 48,1.494 49,1.621 50,1.492 51,1.624 52,1.490 53,1.606 54,1.486 55,1.604 56,1.474 57,1.568 58,1.461 59,1.543 60,1.468 61,1.534 62,1.453 63,1.538 64,1.457 65,1.537 66,1.464 67,1.544 68,1.461 69,1.537 70,1.458 71,1.531 72,1.458 73,1.536 74,1.453 75,1.531 76,1.446 77,1.542 78,1.450 79,1.520 80,1.436 81,1.527 82,1.437 83,1.534 84,1.438 85,1.513 86,1.430 87,1.515 88,1.430 89,1.468 90,1.434 91,1.484 92,1.430 93,1.491 94,1.431 95,1.504 96,1.423 97,1.499 98,1.430 99,1.522 100,1.425 101,1.168 102,1.076 103,1.218 104,1.098 105,1.079 106,1.157 107,1.079 108,1.210 109,1.096 110,1.198 111,1.091 112,1.079 113,1.124 114,1.085 115,1.164 116,1.090 117,1.172 118,1.123 119,1.086 120,1.170" transform="translate(0 2) scale(1 -1)" fill="none" stroke="currentColor" stroke-width="1.45" vector-effect="non-scaling-stroke"/>
+              </svg>
+              <input type="range" min="0" max="120" value="60" aria-label="計測したフレームを選ぶ" hidden>
+            </div>
+            <div class="axis"><span>9.00 s</span><span>11.00 s</span></div>
+            <output class="reading" hidden></output>
+            <figcaption><a href="assets/tidal-glass.csv" download>全121枚の計測値を保存 <span>CSV ↓</span></a></figcaption>
+          </figure>
+          <dl class="summary-figures">
+            <div><dt>平均</dt><dd>1.439 ms</dd></div>
+            <div><dt>95パーセンタイル</dt><dd>1.602 ms</dd></div>
+            <div><dt>最大</dt><dd>1.640 ms</dd></div>
           </dl>
-          <p>さらに、ゲーム側の大きなGC停止が音声側へ伝わらないよう、<code>withIsolatedAudio</code>は別のGHCプロセスを利用できます。<a href="#audio">音声の実測</a>では、ゲーム側で100回major GCを行い、分離した音声の10ms区間400個を連続取得した試験の結果を示しています。</p>
-          <p class="source-links"><a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Audio/PCM.hs#L62-L89">PCMの確保と寿命</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Graphics/Vulkan/Resources.hs#L179-L205">Vulkan資源の同期</a> <a href="#ffi">FFIの実コードと詳しい説明</a></p>
-        </section>
-
-        <section id="space" aria-labelledby="space-title">
-          <p class="eyebrow">01 / THE SAMPLE</p>
-          <h2 id="space-title">Spaceを押すと何が起きるか</h2>
-          <p>サンプルは窓から時刻と連番付きのイベントを読み取ります。<code>reduceInput</code>は、受け取ったイベントからキーやポインターの状態を更新し、変化の列を返します。<code>update</code>に一件ずつ渡すと、Spaceの押下はマーカーの色を切り替え、鳴らす音の回数を1つ増やします。</p>
-          <pre tabindex="0" aria-label="GettingStartedの入力更新の抜粋"><code>events &lt;- Platform.pollWindowEventsStamped window
-let (input', changes) = Input.reduceInput input events
-let (next, tones) = List.foldl' update (model, 0) (map snd changes)
-unless (finished next) $ do
-  replicateM_ tones playTone
-  _ &lt;- Graphics.renderFrame renderer (draw next)
-  threadDelay 16000
-  loop window renderer playTone input' next</code></pre>
-          <p><code>update</code>の状態更新は、同じ入力から同じ値を返す純粋な処理です。その後、サンプルはHaskellで生成したPCMを再生し、<code>renderFrame</code>に新しい色の四角形を渡します。<code>threadDelay</code>はこのサンプルの待機です。ゲーム内の時計を進める間隔は、使うゲーム側が決めます。</p>
-          <p class="source-links"><a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/examples/GettingStarted.hs#L19-L62">入力、状態更新、再生の呼び出し</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/examples/GettingStarted.hs#L73-L95">四角形と短音を作るコード</a></p>
-        </section>
-
-        <section id="input" aria-labelledby="input-title">
-          <p class="eyebrow">02 / INPUT</p>
-          <h2 id="input-title">フレームの間の押下と解放を残す</h2>
-          <p>次の描画が16ms後だとします。その間に、3msでSpaceの押下、4msで解放を受け付けました。16ms時点ではキーが離れています。押下と解放の2件を残しておくと、ゲームはこの短い操作で色を変えられます。</p>
-          <figure class="diagram" data-input-demo>
-            <ol class="input-timeline" aria-label="入力イベントの時刻">
-              <li data-input-at="0"><strong>0 ms</strong><span>前の描画</span></li>
-              <li data-input-at="3"><strong>3 ms</strong><span>押下を受理</span></li>
-              <li data-input-at="4"><strong>4 ms</strong><span>解放を受理</span></li>
-              <li data-input-at="16"><strong>16 ms</strong><span>次の描画</span></li>
-            </ol>
-            <div class="demo-controls" data-input-controls hidden>
-              <div class="demo-result" role="status">
-                <p><strong data-input-time>0 ms</strong> <span data-input-state>キーは離れている</span></p>
-                <p data-input-events>受け付けた変化はまだありません。</p>
-              </div>
-              <div class="actions">
-                <button type="button" data-input-next>順に見る</button>
-                <button class="secondary" type="button" data-input-reset>最初に戻す</button>
-              </div>
-            </div>
-            <figcaption>この図は用意したイベントをJavaScriptで順に表示します。16msでキーは離れていても、ゲームに渡す列に押下と解放が残ります。</figcaption>
-          </figure>
-          <p>Win32側の窓関数は受信箱に積む時点で時刻を記録し、連番を付けます。同じ時刻に記録した入力も連番順で扱えます。<code>reduceInput</code>の出力は、今の状態と順序付きの変化です。押した瞬間、押したまま、OSの自動リピートを区別し、フォーカスを失ったら残っている押下状態を取り消します。</p>
-          <pre tabindex="0" aria-label="reduceInputの型"><code>reduceInput
-  :: InputState
-  -&gt; [TimedWindowEvent]
-  -&gt; (InputState, [(HostStamp, InputChange)])</code></pre>
-          <p>入力をゲーム内の更新に割り当てるときは、<code>acceptEvents</code>でイベントを蓄え、<code>takeThrough</code>で指定時刻までを取り出せます。締め切った更新に属する入力が遅れて届いたり、順序が逆転したりすると、エラーで呼び出し側へ知らせます。同じイベントを一度に渡した結果と、前半の状態を引き継いで分けて渡した結果を、テストで比べています。</p>
-          <p>Afterlightは60Hz、Red Duneは20Hzでゲームの状態を進めます。入力をどの更新に割り当てるか、遅れをどれだけ持ち越すかは、それぞれのゲームの時計に合わせて決めます。</p>
-          <p>この版のWin32窓関数は確定文字をイベントとして渡します。編集中の文字列と編集終了を表す値は、純粋な入力層の型にあります。</p>
-          <p class="source-links"><a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Platform/Win32.hs#L375-L381">受信時刻と連番</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/GameIO/Input.hs#L40-L62">入力をtickへ割り当てるコード</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/test/PortableLaws.hs#L35-L69">短い押下と分割に関する検査</a></p>
-        </section>
-
-        <section id="shaders" aria-labelledby="shaders-title">
-          <p class="eyebrow">03 / SHADERS</p>
-          <h2 id="shaders-title">Haskellの式でGPUの計算を書く</h2>
-          <p>表面のUV座標を赤と緑に割り当てるフラグメントシェーダーです。<code>MakeVec4</code>で色を作り、青を0、不透明度を1にします。Haskellで組み立てるのはこの計算を表す値です。ライブラリが式をたどり、Vulkanへ渡すSPIR-Vの命令列を生成します。</p>
-          <pre tabindex="0" aria-label="UV座標を色に変えるシェーダー"><code>uvColor :: FragmentShader
-uvColor = FragmentShader $
-  MakeVec4
-    (Component X2 InterpolatedUV)
-    (Component Y2 InterpolatedUV)
-    0
-    1</code></pre>
-          <p>式の型は<code>Expr local stage value</code>です。<code>DataKinds</code>で頂点とフラグメントを<code>stage</code>の型に表し、GADTで、各コンストラクターがどの段階で何成分の値を返すかを定めます。頂点を処理する時点で補間後の<code>InterpolatedUV</code>を使ったり、2成分を4成分として渡したりすると、GHCの型検査で止まります。</p>
-          <figure class="diagram">
-            <p class="diagram-head"><strong>Haskellで書いたシェーダー式</strong></p>
-            <ul class="diagram-steps shader-branches">
-              <li><strong>CPUで式を評価する</strong>与えた値から色を計算する</li>
-              <li><strong>SPIR-Vを作ってVulkanに渡す</strong>GPUで描き、画素を読み戻す</li>
-            </ul>
-            <figcaption>両方の結果を、別に計算した期待値と比べます。頂点の出力も、行列やuniformに異なる値を入れて照合します。</figcaption>
-          </figure>
-          <h3>途中の値を表す形で、色が変わった反例</h3>
-          <p>実装中、<code>letExpr</code>の本体で受け取った式を調べると、CPUとGPUが別の色を選ぶ例が見つかりました。下のように、<code>x</code>が<code>FloatLiteral</code>なら赤成分を1にし、その他なら<code>x</code>を赤成分にする本体を書けます。CPUが数値リテラルを渡し、SPIR-V生成側が変数を渡す構成だと、同じ0.25を渡しても、CPUは1、GPUは0.25を選びます。</p>
-          <p class="fine-print">例は<code>GameIO.Graphics.Shader</code>をimportし、パターン照合に<code>GADTs</code>を指定して試せます。</p>
-          <pre tabindex="0" aria-label="シェーダーの束縛に関する反例"><code>probe :: FragmentShader
-probe = FragmentShader $
-  letExpr 0.25 $ \x -&gt;
-    case x of
-      FloatLiteral _ -&gt; MakeVec4 1 0 0 1
-      _              -&gt; MakeVec4 x 0 0 1</code></pre>
-          <p>現行版では両方で同じ非公開の<code>Bound</code>を渡します。内部にCPUの評価結果またはGPU命令のIDを持たせるので、本体からは同じ形に見えます。回帰試験は実際に分岐を書くシェーダーを使い、CPUの結果と描画した画素を照合します。</p>
-          <p>完結した<code>FragmentShader</code>は、<code>RankNTypes</code>で任意の<code>local</code>に対して作れる式を要求します。<code>letExpr</code>から受け取った途中の値は一つの<code>local</code>に結び付くので、別のシェーダーへ持ち出すと型が合いません。さらに<code>RoleAnnotations</code>で<code>Expr</code>のnominal roleを指定し、<code>coerce</code>でこの区別を外す操作も拒否します。</p>
-          <p class="source-links"><a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/GameIO/Graphics/Shader.hs#L128-L169">段階と値の型</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/GameIO/Graphics/Shader.hs#L213-L243">完結した式の型</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/examples/GraphicsSmoke.hs#L119-L170">色と頂点出力の回帰検査</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/tests/compile-fail/ShaderEscapedBinding.hs">GHCが拒否する局所値の持ち出し</a></p>
-        </section>
-
-        <section id="gpu" aria-labelledby="gpu-title">
-          <p class="eyebrow">04 / GPU RESOURCES</p>
-          <h2 id="gpu-title">画像を読む順序と、GPUの完了を管理する</h2>
-          <p>湖面の反射を描くときは、先に反射用の画像Aへ景色を描き、湖面を描く処理がAを読みます。同じ画像に次の反射を書いたとき、計画は前の内容をA₁、新しい内容をA₂と区別します。この番号は、同じ記憶領域に書いたどの内容を読むかを表します。</p>
-          <p><code>planPasses</code>は順に並んだ描画処理の読み書きを調べ、まだ書いていない画像を読む処理や、描画先を同じ処理で読む指定を拒否します。GPUで書いた内容を後の描画が読めるよう、同じキューにVulkanのバリアを入れ、実行段階、メモリ可視性、画像レイアウトを指定します。</p>
-          <figure class="diagram">
-            <dl class="completion-lanes">
-              <div><dt>CPU</dt><dd>描画の命令をキューに渡す</dd><dd>提出が戻り、次の処理へ進む</dd></div>
-              <div><dt>GPUの描画</dt><dd>画像やバッファを読み書きする</dd><dd>描画のfenceで完了を確認</dd></div>
-              <div><dt>画面への提示</dt><dd>swapchainの画像を提示に使う</dd><dd>画像ごとの提示fenceで再利用を確認</dd></div>
-            </dl>
-            <figcaption>描画で使う資源と、提示で使う同期資源は、それぞれの完了を確認してから再利用します。図の列は仕事と確認の区別を示します。</figcaption>
-          </figure>
-          <p>たとえば前の描画がテクスチャを読んでいる間に、その同じ領域を新しい値で上書きすると、前の描画の入力が変わります。Game IOは資源を更新・解放する前に、必要な完了を待ちます。描画fenceと、提示に使ったセマフォを再利用できると判断するためのfenceは別々です。</p>
-          <p>最初の待機で完了が分からなければ、同じ仕事の完了を確認できる別の待機を試みます。それでも完了が不明な場合、<code>CleanupGate</code>が資源と窓を保持し、以後の描画・再利用も拒否します。待機に失敗した場合と<code>VK_ERROR_DEVICE_LOST</code>を区別し、完了不明の資源を破棄しない経路を失敗注入で検査します。</p>
-          <p class="source-links"><a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/GameIO/Graphics/Plan.hs#L317-L349">画像を読む版と書く版の計画</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Graphics/Vulkan/Resources.hs#L179-L205">画像の遷移</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Graphics/Vulkan/Session.hs#L367-L407">描画と提示の完了確認</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/tests/GraphicsLifetime.hs">待機失敗を注入する検査</a></p>
-        </section>
-
-        <section id="audio" aria-labelledby="audio-title">
-          <p class="eyebrow">05 / AUDIO</p>
-          <h2 id="audio-title">区切りが変わっても同じ位置で音を切り替える</h2>
-          <p>48kHzのステレオ音声では、左と右のサンプルの組が1フレームで、480フレームは10ms分です。先頭を0と数え、127で最初の音を止めて次の音を始めるとします。480フレームを一度に作っても、127フレームを作ってから353フレームを続けても、切替位置は127です。</p>
-          <figure class="diagram" data-audio-demo>
-            <div class="audio-legend">
-              <span><span class="legend-swatch tone-a" aria-hidden="true"></span>音A（0〜126）</span>
-              <span><span class="legend-swatch tone-b" aria-hidden="true"></span>音B（127〜479）</span>
-            </div>
-            <div class="audio-row">
-              <p><strong>一度に作る</strong> <span>480フレーム</span></p>
-              <div class="audio-track" aria-hidden="true"><span class="audio-switch"></span></div>
-            </div>
-            <div class="audio-row">
-              <p><strong>2回に分ける</strong> <span data-audio-blocks>127 ＋ 353フレーム</span></p>
-              <div class="audio-track" data-audio-track aria-hidden="true"><span class="audio-switch"></span><span class="audio-divider"></span></div>
-            </div>
-            <div class="demo-controls" data-audio-controls hidden>
-              <label for="audio-split">下の帯を分ける位置</label>
-              <input id="audio-split" type="range" min="1" max="479" value="127" aria-describedby="audio-split-hint">
-              <p id="audio-split-hint">実線は音が変わる127、点線は2回に分ける位置です。</p>
-            </div>
-            <figcaption>帯はJavaScriptで動かす説明図です。音AとBの境目は127に固定しています。</figcaption>
-          </figure>
-          <p>出力レート、初期状態、音源、命令の絶対位置、演算の順序をそろえます。検査では本番のミキサーを呼び、一括と分割で作ったFloat32のサンプル列と各音の最終状態を比較します。別に書いた有理数時刻の参照と照合すると、停止が1フレームずれた例も区別できます。</p>
-          <p>音源と出力のサンプルレートが異なると、読む位置に端数が生じます。ブロックをまたいで整数の位置と余りを持ち越し、次のブロックの先頭でもその続きから補間します。ストリームの先読みが足りなければ、位相を保って欠損を計上します。</p>
-          <p>MP3の復号表の一部はpuremp3やminimp3から移し、Vorbisは仕様とjfreymuth/vorbisを参照しました。出典とライセンスを公開しています。<a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/licenses/audio-codecs.txt">音声コーデックの出典</a></p>
-          <h3>計算したサンプルを機器へ渡す</h3>
-          <p>WASAPIが空きを知らせると、専用のOSスレッドがバッファを取得し、ミキサーが書き込んだサンプルを返します。<code>withAudio</code>はゲームと同じプロセスでこの処理を行います。<code>withIsolatedAudio</code>は別の実行ファイルを起動し、パイプで命令とPCMを送り、ゲームと機器への配送を別のGHCランタイムで実行します。</p>
-          <p><code>readAudioFrame</code>で得るのは、まだ次のパケットに予約されていない最初のフレームです。位置を読んでから再生命令が届くまでに、そのフレームをミキサーが予約することがあります。その場合は<code>AudioFrameAlreadyReserved</code>を返すので、呼び出し側は先の位置を選び直せます。</p>
-          <p>約120MBの生存ヒープで100回GCを行った隔離試験では、Windowsの出力ミックスで10msのトーン区間を400個連続で取得し、捕捉の不連続と機器キューの空観測は0件でした。同一プロセスで行った試験では空観測が3件ありました。PCMの一致、機器に届く時刻、実際に聞こえる音はそれぞれ観測箇所が異なります。</p>
-          <p class="source-links"><a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/tests/AudioMixer.hs#L27-L121">本番ミキサーと独立参照の検査</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Audio.hs#L101-L114">同一プロセスと別プロセスのAPI</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/docs/audio-validation.md#L63-L91">Windows出力ミックスでの測定条件</a></p>
-        </section>
-
-        <section id="ffi" aria-labelledby="ffi-title">
-          <p class="eyebrow">06 / HASKELL FFI</p>
-          <h2 id="ffi-title">GHCからWindowsへ値とアドレスを渡す</h2>
-          <p>ウィンドウを作る<code>CreateWindowExW</code>は、HaskellのFFIで直接importします。Vulkanは<code>vulkan-1.dll</code>を開き、<code>vkGetInstanceProcAddr</code>などで関数のアドレスを得ます。WASAPIのCOMメソッドは、オブジェクトの仮想関数表の所定の位置からアドレスを読みます。<code>foreign import ccall "dynamic"</code>は、取得した関数ポインターを指定した型で呼ぶ入口です。</p>
-          <h3>ドライバーが読むバイト位置を合わせる</h3>
-          <p>Vulkanの構造体で、先頭に4バイトの<code>sType</code>、続いて8バイトのポインター<code>pNext</code>を置くとします。Win64で<code>pNext</code>の位置は先頭から8バイトです。2つの間に4バイトの空きが入ります。Vulkan用の配置を計算するコードは、フィールドの幅と整列からこの位置を求めます。WASAPIの<code>WAVEFORMATEX</code>は18バイトの詰めた形式なので、別の固定オフセットを使います。</p>
-          <h3>呼び返される間はアドレスを保持する</h3>
-          <p>Windowsがメッセージを通知するときは、逆にHaskellを呼びます。FFIの<code>"wrapper"</code>で窓関数を関数ポインターにして登録します。窓関数の例外は受信箱に記録し、ゲームループで取り出します。終了時はウィンドウを破棄し、窓クラスの登録を解除してからポインターを解放します。</p>
-          <h3>PCMの領域、位置の計算、出力バッファ</h3>
-          <p>PCMは<code>mallocForeignPtrArray</code>で連続した領域に確保します。GHCが動かさないpinned領域を使い、<code>withForeignPtr</code>でポインターの使用中は領域を生かします。前者はアドレス、後者は寿命のための指定です。</p>
-          <p>音源のフレーム位置と補間の余りは、内側のループのbang patternで厳密に評価します。これで、まだ計算していない式を反復ごとにためずに位置を進めます。ミキサーはWASAPIから借りた可変バッファへ各音を直接足し、最後に出力範囲へ収めます。</p>
-          <p>Afterlightでは、GPUにメッシュを送った後も、インデックス数を取り出す未評価の式がCPU側の頂点とインデックスの列を参照していました。登録時に個数を評価する変更を入れたビルドでは、送信後にGCをかけた時点の生存ヒープが約1,291MBから50.5MBになりました。1600×900、Full品質で5フレームを描いた非表示の起動診断です。累積割り当ては前後とも約7.36GBで、後のビルドにはシェーダーAPIの変更も含まれます。</p>
-          <h3>OSスレッドと、例外が入る場所を決める</h3>
-          <p>ウィンドウは<code>runInBoundThread</code>で同じOSスレッドに結び、操作時にもスレッドIDを照合します。音声は<code>-threaded</code>のGHCランタイムで<code>forkOSWithUnmask</code>を使い、専用のOSスレッドでCOMの初期化、機器待ち、バッファの取得と返却を行います。機器待ちのFFIを<code>safe</code>にすることで、その間も別のHaskellスレッドを動かせます。</p>
-          <p><code>bracket</code>で取得と解放を組にします。WASAPIのパケットでは<code>mask</code>で取得・返却の境界を非同期例外から守り、サンプルを書く間は中断を許します。書き込みが例外で止まった場合は、無音のパケットとして機器へ返す経路があります。</p>
-          <p>この実装では、手書きのC・C++・Rustの中継コードを置かず、GHCが生成するFFIスタブとランタイム、WindowsのAPI、GPUドライバーを使います。</p>
-          <p class="source-links"><a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Graphics/Vulkan/Raw.hs#L99-L143">Vulkan関数のロード</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Audio/WASAPI.hs#L109-L129">COM関数表からの呼び出し</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Graphics/Vulkan/Layout.hs#L1-L80">構造体の配置</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Platform/Win32.hs#L85-L153">窓関数とスレッドの寿命</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Audio/PCM.hs#L62-L89">PCMの確保</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Audio/Mixer.hs#L383-L415">サンプルを加算するループ</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Graphics/Vulkan/Resources.hs#L256-L281">メッシュの登録時に評価するコード</a> <a href="https://github.com/M-simplifier/fp-game-alpha/blob/4674cb2e12471251c6efc2de4ace296683f3377c/references/afterlight/runtime/Garden/Runtime.hs#L233-L242">起動診断の計測項目</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Audio/Local.hs#L77-L110">音声の専用スレッド</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Audio/WASAPI.hs#L313-L321">パケットの取得・返却</a></p>
-        </section>
-
-        <section id="assets" aria-labelledby="assets-title">
-          <p class="eyebrow">07 / IMAGES AND TEXT</p>
-          <h2 id="assets-title">ファイルと文字を描ける画素にする</h2>
-          <p>画像は、ファイルの先頭を読んでPNG、JPEG、BMPを判別し、左上から並べたRGBA8の画素に変えます。PNGのDEFLATE展開、行フィルターの復元、JPEGの逆DCTと色変換をHaskellで実行します。JPEGの係数を展開する際は<code>STUArray</code>へ書き込み、<code>runST</code>で更新を関数の内側に閉じます。呼ぶ側には画像かエラーが返ります。</p>
-          <p>日本語のラベルでは、フォントの<code>cmap</code>から文字のグリフ番号を探し、TrueTypeまたはOpenType CFF 1の曲線から輪郭を読みます。輪郭が各画素を覆う割合を求め、文字ごとのマスクを一枚のテクスチャに詰めます。描画、横幅、入力カーソルの計算は同じ<code>GlyphRun</code>を使います。</p>
-          <p>設定画面のボタンをクリックしたとき、<code>hitTest</code>は座標に重なる有効な項目から最前面のIDを返します。<code>stepUI</code>に現在のフォーカスと操作を渡すと、次のフォーカスと決定された項目を返します。項目を削除したり無効にしたりすると、古いフォーカスは決定操作の対象から外れます。この更新は純粋関数なので、画面を開かずに同じ配置と操作で試せます。</p>
-          <p>文字配置は横一行を扱い、入力カーソルはUnicodeスカラーで数えます。画像は、PNGの標準色型とビット深度、Adam7、順次およびプログレッシブHuffman JPEG、非圧縮BMPと16・32-bitビットフィールドを対象にしています。ファイル形式ごとの制限は検査資料に記載しています。</p>
-          <p class="source-links"><a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/GameIO/Image.hs#L86-L107">画像の形式判別と寸法の検査</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/GameIO/Image/Jpeg.hs#L22-L55">JPEGの係数処理</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/GameIO/Text.hs#L213-L260">文字配置、幅、カーソル</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/GameIO/UI.hs#L71-L106">当たり判定とフォーカスの更新</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/docs/image-compatibility.md">PNGとBMPの画素比較</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/docs/jpeg-validation.md">JPEGの対応範囲と比較</a></p>
-        </section>
-
-        <section id="validation" aria-labelledby="validation-title">
-          <p class="eyebrow">08 / VERIFICATION</p>
-          <h2 id="validation-title">型、数値、Windowsでの結果を照合する</h2>
-          <dl class="capabilities">
-            <div><dt>型検査</dt><dd>シェーダーの局所値を別の式へ持ち出す例をGHCが拒否します。</dd></div>
-            <div><dt>純粋な参照と失敗の注入</dt><dd>入力の分割、音声のサンプル位置、GPU待機が失敗したときの資源解放を個別に検査します。</dd></div>
-            <div><dt>GPUと音声機器</dt><dd>生成したSPIR-Vを検証し、Windows上で描いた画素を読み戻します。音声は出力ミックスと機器キューのカウンターを観測します。</dd></div>
-          </dl>
-          <p>配布ソースを展開した環境で、GHC 9.14.1のビルドと<code>portable-laws</code>、<code>audio-mixer</code>、<code>graphics-lifetime</code>の3本を確認しました。実際のゲーム画面と操作は、Windows上の移植版で確認した結果です。</p>
-          <p class="source-links"><a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/docs/design-contracts.md">設計と検査の条件</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/examples/GraphicsSmoke.hs">実GPUで描いて比較する検査</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/docs/audio-validation.md">音声の実機測定</a> <a href="./#start">公開ソースから試す</a></p>
-          <h3 id="performance">同じWindows機で測った3つの例</h3>
-          <p>CPUはIntel Core i7-13620H、GPUはNVIDIA GeForce RTX 3050 6GB Laptop GPUです。p95は、各回の値を小さい順に並べ、累積の割合が95％以上になる最初の値です。</p>
-          <table class="measurement-table" aria-labelledby="performance">
-            <thead>
-              <tr><th scope="col">試験</th><th scope="col">条件</th><th scope="col">観測した値</th></tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">公開ソースのビルド</th>
-                <td>v0.1.0.0の展開直後。GHC 9.14.1、Cabal 3.18.2.0、依存準備済みで1回。</td>
-                <td><strong>25.56秒</strong>。続けて3本のテストが8.03秒で合格。</td>
-              </tr>
-              <tr>
-                <th scope="row">Afterlightの歩行と視点移動</th>
-                <td>1600×900、Full品質。Windows経由で移動、ジャンプ、視点移動を入力。各回101フレーム、3回。</td>
-                <td>フレーム間隔のp95 <strong>14.58〜15.49ms</strong>。GPUコマンドのp95 12.55〜13.11ms。</td>
-              </tr>
-              <tr>
-                <th scope="row">Stillroomの音声供給</th>
-                <td>0.13.0への移植中の検査ビルド。約53秒の消音試験。画面、音源供給、WASAPIを3プロセスに分離。</td>
-                <td><strong>4,713パケット</strong>を送信。供給不足のフレーム、パディング予算超過、機器周期超過は各0。機器キューの空観測は1回。</td>
-              </tr>
-            </tbody>
-          </table>
-          <p class="source-links"><a href="assets/afterlight-frames.csv" download>Afterlightの303フレーム分のCSV</a></p>
-          <details class="measurement-method">
-            <summary>測定方法と実行版</summary>
-            <h4>公開ソースのビルド</h4>
-            <p>配布tar.gzのハッシュを照合して展開し、<code>cabal build all</code>の開始から終了までを計りました。展開や依存の準備はその前に済ませました。テストの時間には3本のコンパイルとリンク、実行を含めています。</p>
-            <p class="source-links"><a href="https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.1.0.0">配布したソース</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/README.md#L8-L24">ビルドとテストの手順</a></p>
-            <h4>Afterlight</h4>
-            <p>GHC 9.14.1、RTS <code>-N2</code>の統合ビルドで、同じ音声ワーカーと素材を使いました。フレーム15〜115を採りました。フレーム間隔は連続するゲームループ開始時刻の差、GPU時間は描画コマンド列の先頭と末尾のVulkanタイムスタンプの差です。</p>
-            <p class="fine-print">実行ファイルのSHA-256 <code>AEA276A2E44FB5B7ADEA6594FD4F96A4C86305FC720E40C02F4A300643CBF164</code></p>
-            <p class="source-links"><a href="https://github.com/M-simplifier/fp-game-alpha/blob/4674cb2e12471251c6efc2de4ace296683f3377c/references/afterlight/runtime/Garden/Runtime.hs#L742-L758">フレーム間隔の記録</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Graphics.hs#L896-L907">GPUタイムスタンプ</a></p>
-            <h4>Stillroom</h4>
-            <p>GHC 9.6.7、<code>-O2</code>、RTS <code>-N2</code>の検査用ビルドで、非表示の<code>--check</code>を実行しました。景色、旅、音楽の切り替えなど56項目を通り、画面側のメジャーGCの最大停止は253.5msでした。キューの空観測は、WASAPIへ送るときパディングが0だった回数です。</p>
-            <p class="fine-print">実行ファイルのSHA-256 <code>787199D19E68F9819A57F7159A3BA259DAA8C56B3A85C19C047807D1EAC92247</code></p>
-            <p class="source-links"><a href="https://github.com/M-simplifier/stillroom/blob/e8fecad3717c92e05533c54f4b6fcc21c2b0c7c4/runtime/Stillroom/Runtime/Desktop.hs#L1007-L1014">検査で記録する項目</a> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/src/native/GameIO/Audio/Local.hs#L200-L225">音声カウンターの定義</a></p>
-          </details>
+          <p>Windows x64、GeForce RTX 3050 6GB Laptop GPU。Fine 設定で内部は 1600 × 900、出力は 800 × 450 です。あらかじめ試し描きを済ませ、毎回、完了を確認してから次の一枚に進みました。GPU タイムスタンプから計算した値をミリ秒に換算しました。</p>
+          <p><code>--fps</code> は飛行のどの時刻を描くかを決めます。たとえば60なら1/60秒ずつ進んだ場面を選びます。処理時間にはプレイヤーが入力してから結果を見るまでの待ち時間や、画面の更新を待つ時間は含まれません。</p>
+          <div class="shell">
+            <div class="shell-label"><span>PowerShell</span><button type="button" data-copy aria-live="polite" hidden>コピー</button></div>
+            <pre><code>cabal run gameio -- bench --at 9 --fps 60 --frames 121 --size 800x450 --sampling fine --lockstep --out timings</code></pre>
+          </div>
+          <a class="ink-link" href="./#start">手元で試してみる <span aria-hidden="true">→</span></a>
         </section>
       </article>
     </div>
   </main>
-  <footer class="site-footer">
-    <div class="wrap footer-inner">
-      <span>Haskell Game IO <span aria-hidden="true">·</span> v0.1.0.0</span>
-      <span><a href="./">トップ</a> <span aria-hidden="true">/</span> <a href="https://github.com/M-simplifier/haskell-game-io/blob/19dde99dc005aceafae934d7178d2b5ecf517e54/LICENSE">MITライセンス</a> <span aria-hidden="true">/</span> <a href="https://github.com/M-simplifier/haskell-game-io">GitHub</a></span>
+  <footer class="end wrap">
+    <a class="identity" href="./">
+      <img src="assets/game-io.svg" width="56" height="44" alt="">
+      <span>Haskell Game IO</span>
+    </a>
+    <div class="foot-links">
+      <a href="https://github.com/M-simplifier/haskell-game-io/blob/main/LICENSE">MIT<span> License</span></a>
+      <a href="https://github.com/M-simplifier/haskell-game-io/blob/main/licenses/audio-codecs.txt">ライセンス表記</a>
+      <a href="#main">ページ上部へ <span aria-hidden="true">↑</span></a>
     </div>
   </footer>
 </body>

@@ -85,12 +85,14 @@ data Vec2 = Vec2 !Float !Float deriving (Eq, Show)
 data Vec3 = Vec3 !Float !Float !Float deriving (Eq, Show)
 data Vec4 = Vec4 !Float !Float !Float !Float deriving (Eq, Show)
 
+{-# INLINE vertexValues #-}
 vertexValues :: Vertex -> (Vec3, Vec2, Color, Vec3)
 vertexValues vertex = case vertex of
   Vertex x y z u v color -> (Vec3 x y z, Vec2 u v, color, Vec3 0 1 0)
   VertexWithNormal position uv color normal -> (position, uv, color, normal)
   VertexWithDetails position uv color normal _ -> (position, uv, color, normal)
 
+{-# INLINE vertexExtra #-}
 vertexExtra :: Vertex -> Vec2
 vertexExtra vertex = case vertex of
   VertexWithDetails _ _ _ _ extra -> extra
@@ -355,7 +357,7 @@ finiteVertex vertex = case vertexValues vertex of
     in all finite [x, y, z, u, v, r, g, b, a, nx, ny, nz, first, second]
 
 finite :: Float -> Bool
-finite x = not (isNaN x || isInfinite x)
+finite x = abs x < 1 / 0
 
 add4 :: Vec4 -> Vec4 -> Vec4
 add4 (Vec4 x y z w) (Vec4 a b c d) = Vec4 (x + a) (y + b) (z + c) (w + d)

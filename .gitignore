@@ -1,5 +1,6 @@
 /dist-newstyle/
 /.work/
+/debug.log
 /.ghc.environment.*
 /cabal.project.local
 /cabal.project.local~

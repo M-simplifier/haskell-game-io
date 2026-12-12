@@ -3,10 +3,12 @@
 
 module GameIO.Graphics.Vulkan.Session where
 
+import Control.Applicative ((<|>))
 import Control.Exception (bracket, finally, mask_, throwIO)
 import Control.Monad (forM, forM_, unless, when)
 import Data.IORef
 import Data.List (find)
+import Data.Maybe (fromMaybe)
 import Foreign hiding (void)
 import Foreign.C.String (CString, peekCString, withCString)
 import GameIO.Graphics.Shader (uniformDescriptorSet)
@@ -40,7 +42,6 @@ data Adapter = Adapter
   { adapterHandle :: !VkPhysicalDevice
   , adapterName :: !String
   , adapterQueueFamily :: !Word32
-  , adapterMaintenanceExtension :: !String
   , adapterMemoryTypes :: ![Word32]
   , adapterMaximumImageDimension :: !Word32
   , adapterTimestampBits :: !Word32
@@ -48,9 +49,13 @@ data Adapter = Adapter
   , adapterUniformAlignment :: !Word64
   }
 
+data Surface = Surface !VkSurfaceKHR !SurfaceFns ![String]
+
+data Presentation = WindowPresentation !Surface !SwapchainFns
+
 data Session = Session
   { sessionAdapter :: !Adapter
-  , sessionSurface :: !VkSurfaceKHR
+  , sessionPresentation :: !(Maybe Presentation)
   , sessionInstanceFns :: !InstanceFns
   , sessionDevice :: !VkDevice
   , sessionFns :: !DeviceFns
@@ -61,9 +66,14 @@ data Session = Session
 withSession :: Window -> (Session -> IO a) -> IO a
 withSession window use = do
   cleanup <- newCleanupGate (retainNativeWindow window)
-  openSession window cleanup use
+  openSession (Just window) cleanup use
 
-openSession :: Window -> CleanupGate -> (Session -> IO a) -> IO a
+withOffscreenSession :: (Session -> IO a) -> IO a
+withOffscreenSession use = do
+  cleanup <- newCleanupGate (pure ())
+  openSession Nothing cleanup use
+
+openSession :: Maybe Window -> CleanupGate -> (Session -> IO a) -> IO a
 openSession window cleanup use = withVulkan (cleanupAllowed cleanup) $ \instanceAddress -> do
   global <- loadGlobalFns (instanceAddress nullPtr)
   version <- alloca $ \out -> do
@@ -71,6 +81,32 @@ openSession window cleanup use = withVulkan (cleanupAllowed cleanup) $ \instance
     peek out
   unless (version >= vulkan13) $
     throwIO (VulkanCapabilityUnavailable "Vulkan 1.3 loader required")
+  (enabled, maintenance) <- case window of
+    Nothing -> pure ([], [])
+    Just _ -> windowExtensions global
+  withScope (cleanupAllowed cleanup) $ \scope -> do
+    instanceHandle <- own scope (createInstance global enabled) $ \handle -> do
+      address <- instanceAddress handle "vkDestroyInstance"
+      callDestroyInstance (castFunPtr address) handle nullPtr
+    let instanceProc = instanceAddress instanceHandle
+    instanceFns <- loadInstanceFns instanceProc
+    surface <- forM window $ \target -> do
+      fns <- loadSurfaceFns instanceProc
+      handle <- own scope (createSurface target fns instanceHandle)
+        (\value -> vkDestroySurfaceKHR fns instanceHandle value nullPtr)
+      pure (Surface handle fns maintenance)
+    (adapter, extension) <- pickAdapter instanceFns instanceHandle surface
+    device <- own scope (createDevice instanceFns adapter extension) $ \handle -> do
+      address <- deviceAddress instanceFns handle "vkDestroyDevice"
+      callDestroyDevice (castFunPtr address) handle nullPtr
+    let deviceProc = deviceAddress instanceFns device
+    fns <- loadDeviceFns deviceProc
+    presentation <- forM surface $ \target -> WindowPresentation target <$> loadSwapchainFns deviceProc
+    queue <- alloca $ \out -> vkGetDeviceQueue fns device (adapterQueueFamily adapter) 0 out >> peek out
+    use (Session adapter presentation instanceFns device fns queue cleanup)
+
+windowExtensions :: GlobalFns -> IO ([String], [String])
+windowExtensions global = do
   extensions <- enumerateExtensions (vkEnumerateInstanceExtensionProperties global nullPtr)
   let required = ["VK_KHR_surface", "VK_KHR_win32_surface", "VK_KHR_get_surface_capabilities2"]
   unless (all (`elem` extensions) required) $
@@ -78,21 +114,7 @@ openSession window cleanup use = withVulkan (cleanupAllowed cleanup) $ \instance
   let maintenance = filter ((`elem` extensions) . fst) maintenanceExtensions
   when (null maintenance) $
     throwIO (VulkanCapabilityUnavailable "No instance surface-maintenance extension")
-  let enabled = required ++ map fst maintenance
-  withScope (cleanupAllowed cleanup) $ \scope -> do
-    instanceHandle <- own scope (createInstance global enabled) $ \handle -> do
-      address <- instanceAddress handle "vkDestroyInstance"
-      callDestroyInstance (castFunPtr address) handle nullPtr
-    instanceFns <- loadInstanceFns (instanceAddress instanceHandle)
-    surface <- own scope (createSurface window instanceFns instanceHandle)
-      (\handle -> vkDestroySurfaceKHR instanceFns instanceHandle handle nullPtr)
-    adapter <- pickAdapter instanceFns instanceHandle surface (map snd maintenance)
-    device <- own scope (createDevice instanceFns adapter) $ \handle -> do
-      address <- deviceAddress instanceFns handle "vkDestroyDevice"
-      callDestroyDevice (castFunPtr address) handle nullPtr
-    fns <- loadDeviceFns (deviceAddress instanceFns device)
-    queue <- alloca $ \out -> vkGetDeviceQueue fns device (adapterQueueFamily adapter) 0 out >> peek out
-    use (Session adapter surface instanceFns device fns queue cleanup)
+  pure (required ++ map fst maintenance, map snd maintenance)
 
 createInstance :: GlobalFns -> [String] -> IO VkInstance
 createInstance global extensions = withCString "Haskell Game IO" $ \name ->
@@ -103,43 +125,46 @@ createInstance global extensions = withCString "Haskell Game IO" $ \name ->
           [U32 0, pointer application, U32 0, pointer nullPtr, U32 count, pointer names] $ \create ->
             newHandle "vkCreateInstance" (vkCreateInstance global create nullPtr)
 
-createSurface :: Window -> InstanceFns -> VkInstance -> IO VkSurfaceKHR
+createSurface :: Window -> SurfaceFns -> VkInstance -> IO VkSurfaceKHR
 createSurface window fns instanceHandle =
   let (hinstance, hwnd) = windowHandles window
   in withInfo VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR
       [U32 0, pointer hinstance, pointer hwnd] $ \create ->
         newHandle "vkCreateWin32SurfaceKHR" (vkCreateWin32SurfaceKHR fns instanceHandle create nullPtr)
 
-createDevice :: InstanceFns -> Adapter -> IO VkDevice
-createDevice fns adapter =
-  withNames ["VK_KHR_swapchain", adapterMaintenanceExtension adapter] $ \count names ->
+createDevice :: InstanceFns -> Adapter -> Maybe String -> IO VkDevice
+createDevice fns adapter maintenance =
+  withNames extensions $ \count names ->
     with (1 :: Float) $ \priority ->
       withInfo VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO
         [U32 0, U32 (adapterQueueFamily adapter), U32 1, pointer priority] $ \queueInfo ->
-          withInfo VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR [U32 1] $ \maintenance ->
-            withInfoNext VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES maintenance [U32 1] $ \rendering ->
-              withInfoNext VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO rendering
-                [U32 0, U32 1, pointer queueInfo, U32 0, pointer nullPtr, U32 count, pointer names, pointer nullPtr] $ \create ->
-                  newHandle "vkCreateDevice" (vkCreateDevice fns (adapterHandle adapter) create nullPtr)
+          withDeviceFeatures 1 maintenance $ \rendering _ ->
+            withInfoNext VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO rendering
+              [U32 0, U32 1, pointer queueInfo, U32 0, pointer nullPtr, U32 count, pointer names, pointer nullPtr] $ \create ->
+                newHandle "vkCreateDevice" (vkCreateDevice fns (adapterHandle adapter) create nullPtr)
+  where
+    extensions = maybe [] (\extension -> ["VK_KHR_swapchain", extension]) maintenance
 
-pickAdapter :: InstanceFns -> VkInstance -> VkSurfaceKHR -> [String] -> IO Adapter
-pickAdapter fns instanceHandle surface maintenance = do
+pickAdapter :: InstanceFns -> VkInstance -> Maybe Surface -> IO (Adapter, Maybe String)
+pickAdapter fns instanceHandle surface = do
   devices <- enumerate "vkEnumeratePhysicalDevices" (Abi 8 8)
     (\count values -> vkEnumeratePhysicalDevices fns instanceHandle count (castPtr values))
     (peek . castPtr)
   choose [] devices
   where
     choose reasons [] = throwIO $ VulkanCapabilityUnavailable $
-      "Vulkan 1.3 graphics/present queue, D32, dynamic rendering and swapchain maintenance required"
-        ++ concatMap ("\n  " ++) (reverse reasons)
+      requirements ++ concatMap ("\n  " ++) (reverse reasons)
     choose reasons (physical : remaining) = do
-      candidate <- inspectAdapter fns surface maintenance physical
+      candidate <- inspectAdapter fns surface physical
       case candidate of
         Right adapter -> pure adapter
         Left reason -> choose (reason : reasons) remaining
+    requirements = case surface of
+      Nothing -> "Vulkan 1.3 graphics queue, D32 and dynamic rendering required"
+      Just _ -> "Vulkan 1.3 graphics/present queue, D32, dynamic rendering and swapchain maintenance required"
 
-inspectAdapter :: InstanceFns -> VkSurfaceKHR -> [String] -> VkPhysicalDevice -> IO (Either String Adapter)
-inspectAdapter fns surface maintenance physical =
+inspectAdapter :: InstanceFns -> Maybe Surface -> VkPhysicalDevice -> IO (Either String (Adapter, Maybe String))
+inspectAdapter fns surface physical =
   withOutput physicalDevicePropertiesAbi $ \properties -> do
     vkGetPhysicalDeviceProperties fns physical properties
     version <- peekByteOff properties physicalDeviceProperties_apiVersion :: IO Word32
@@ -151,38 +176,63 @@ inspectAdapter fns surface maintenance physical =
       else if maxSets <= uniformDescriptorSet
       then reject "five bound descriptor sets unavailable"
       else do
-        extensions <- enumerateExtensions (vkEnumerateDeviceExtensionProperties fns physical nullPtr)
-        case find (`elem` extensions) maintenance of
-          Nothing -> reject "swapchain maintenance unavailable"
-          Just extension
-            | "VK_KHR_swapchain" `notElem` extensions -> reject "swapchain unavailable"
-            | otherwise -> do
-                supported <- checkFeatures fns physical
-                depth <- supportsDepth fns physical
-                queue <- pickQueue fns physical surface
-                case queue of
-                  Nothing -> reject "no queue supports both graphics and this Win32 surface"
-                  Just (family, timestampBits)
-                    | not supported -> reject "dynamic rendering or swapchain maintenance feature disabled"
-                    | not depth -> reject "D32_SFLOAT depth attachment unavailable"
-                    | otherwise -> do
-                        memory <- readMemoryTypes fns physical
-                        limit <- peekByteOff properties physicalDeviceProperties_maxImageDimension2D
-                        timestampPeriod <- peekByteOff properties physicalDeviceProperties_timestampPeriod
-                        uniformAlignment <- peekByteOff properties physicalDeviceProperties_minUniformBufferOffsetAlignment
-                        pure (Right (Adapter physical name family extension memory limit timestampBits timestampPeriod uniformAlignment))
+        extension <- traverse (swapchainMaintenance fns physical) surface
+        case sequenceA extension of
+          Left reason -> reject reason
+          Right maintenance -> do
+            supported <- checkFeatures fns physical maintenance
+            depth <- supportsDepth fns physical
+            queue <- pickQueue fns physical surface
+            case queue of
+              Nothing -> reject $ case surface of
+                Nothing -> "no graphics queue"
+                Just _ -> "no queue supports both graphics and this Win32 surface"
+              Just (family, timestampBits)
+                | not supported -> reject $ case surface of
+                    Nothing -> "dynamic rendering feature disabled"
+                    Just _ -> "dynamic rendering or swapchain maintenance feature disabled"
+                | not depth -> reject "D32_SFLOAT depth attachment unavailable"
+                | otherwise -> do
+                    memory <- readMemoryTypes fns physical
+                    limit <- peekByteOff properties physicalDeviceProperties_maxImageDimension2D
+                    timestampPeriod <- peekByteOff properties physicalDeviceProperties_timestampPeriod
+                    uniformAlignment <- peekByteOff properties physicalDeviceProperties_minUniformBufferOffsetAlignment
+                    let adapter = Adapter physical name family memory limit timestampBits timestampPeriod uniformAlignment
+                    pure (Right (adapter, maintenance))
 
-checkFeatures :: InstanceFns -> VkPhysicalDevice -> IO Bool
-checkFeatures fns physical =
-  withInfo VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR [U32 0] $ \maintenance ->
-    withInfoNext VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES maintenance [U32 0] $ \rendering ->
-      withOutput physicalDeviceFeatures2Abi $ \features -> do
-        pokeByteOff features 0 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2
-        pokeByteOff features 8 rendering
-        vkGetPhysicalDeviceFeatures2 fns physical features
-        canRender <- peekByteOff rendering physicalDeviceDynamicRenderingFeatures_dynamicRendering :: IO Word32
-        canMaintain <- peekByteOff maintenance physicalDeviceSwapchainMaintenance1FeaturesKHR_swapchainMaintenance1 :: IO Word32
-        pure (canRender /= 0 && canMaintain /= 0)
+swapchainMaintenance :: InstanceFns -> VkPhysicalDevice -> Surface -> IO (Either String String)
+swapchainMaintenance fns physical (Surface _ _ maintenance) = do
+  extensions <- enumerateExtensions (vkEnumerateDeviceExtensionProperties fns physical nullPtr)
+  pure $ case find (`elem` extensions) maintenance of
+    Nothing -> Left "swapchain maintenance unavailable"
+    Just extension
+      | "VK_KHR_swapchain" `notElem` extensions -> Left "swapchain unavailable"
+      | otherwise -> Right extension
+
+withDeviceFeatures :: Word32 -> Maybe String -> (Ptr () -> Maybe (Ptr ()) -> IO a) -> IO a
+withDeviceFeatures enabled maintenance use = case maintenance of
+  Nothing -> withRendering Nothing
+  Just _ -> withInfo VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR [U32 enabled]
+    (withRendering . Just)
+  where
+    withRendering next =
+      withInfoNext VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES (fromMaybe nullPtr next) [U32 enabled] $
+        \rendering -> use rendering next
+
+checkFeatures :: InstanceFns -> VkPhysicalDevice -> Maybe String -> IO Bool
+checkFeatures fns physical extension =
+  withDeviceFeatures 0 extension $ \rendering maintenance ->
+    withOutput physicalDeviceFeatures2Abi $ \features -> do
+      pokeByteOff features 0 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2
+      pokeByteOff features 8 rendering
+      vkGetPhysicalDeviceFeatures2 fns physical features
+      canRender <- enabled rendering physicalDeviceDynamicRenderingFeatures_dynamicRendering
+      canMaintain <- case maintenance of
+        Nothing -> pure True
+        Just feature -> enabled feature physicalDeviceSwapchainMaintenance1FeaturesKHR_swapchainMaintenance1
+      pure (canRender && canMaintain)
+  where
+    enabled feature offset = (/= (0 :: Word32)) <$> peekByteOff feature offset
 
 supportsDepth :: InstanceFns -> VkPhysicalDevice -> IO Bool
 supportsDepth fns physical =
@@ -194,7 +244,7 @@ supportsFormat fns physical format required = withOutput formatPropertiesAbi $ \
   flags <- peekByteOff properties formatProperties_optimalTilingFeatures
   pure (flags .&. required == required)
 
-pickQueue :: InstanceFns -> VkPhysicalDevice -> VkSurfaceKHR -> IO (Maybe (Word32, Word32))
+pickQueue :: InstanceFns -> VkPhysicalDevice -> Maybe Surface -> IO (Maybe (Word32, Word32))
 pickQueue fns physical surface = alloca $ \count -> do
   vkGetPhysicalDeviceQueueFamilyProperties fns physical count nullPtr
   families <- peek count
@@ -212,15 +262,19 @@ pickQueue fns physical surface = alloca $ \count -> do
           queueCount <- peekByteOff queue queueFamilyProperties_queueCount :: IO Word32
           if flags .&. VK_QUEUE_GRAPHICS_BIT == 0 || queueCount == 0
             then go properties (family + 1) count
-            else alloca $ \supported -> do
-              vkCheck "vkGetPhysicalDeviceSurfaceSupportKHR"
-                (vkGetPhysicalDeviceSurfaceSupportKHR fns physical family surface supported)
-              canPresent <- peek supported
-              if canPresent == 0
-                then go properties (family + 1) count
-                else do
+            else do
+              usable <- presents family
+              if usable
+                then do
                   bits <- peekByteOff queue queueFamilyProperties_timestampValidBits
                   pure (Just (family, bits))
+                else go properties (family + 1) count
+    presents family = case surface of
+      Nothing -> pure True
+      Just (Surface handle surfaceFns _) -> alloca $ \supported -> do
+        vkCheck "vkGetPhysicalDeviceSurfaceSupportKHR"
+          (vkGetPhysicalDeviceSurfaceSupportKHR surfaceFns physical family handle supported)
+        (/= 0) <$> peek supported
 
 readMemoryTypes :: InstanceFns -> VkPhysicalDevice -> IO [Word32]
 readMemoryTypes fns physical = withOutput physicalDeviceMemoryPropertiesAbi $ \properties -> do
@@ -232,13 +286,20 @@ readMemoryTypes fns physical = withOutput physicalDeviceMemoryPropertiesAbi $ \p
     peekByteOff properties
       (physicalDeviceMemoryProperties_memoryTypes + i * abiSize memoryTypeAbi + memoryType_propertyFlags)
 
-memoryType :: Session -> Word32 -> Word32 -> IO Word32
-memoryType session allowed required =
-  case find usable (zip [0..] (adapterMemoryTypes (sessionAdapter session))) of
-    Just (index, _) -> pure (fromIntegral (index :: Int))
+memoryType :: Session -> Word32 -> Word32 -> Word32 -> IO Word32
+memoryType session allowed required preferred =
+  case findType (required .|. preferred) <|> findType required of
+    Just (index, _) -> pure (fromIntegral index)
     Nothing -> throwIO (VulkanCapabilityUnavailable ("no memory type supports flags " ++ show required))
   where
-    usable (index, flags) = allowed .&. bit index /= 0 && flags .&. required == required
+    types = zip [0..] (adapterMemoryTypes (sessionAdapter session))
+    findType requested = find (usable requested) types
+    usable requested (index, flags) = testBit allowed index && flags .&. requested == requested
+
+requirePresentation :: Session -> IO Presentation
+requirePresentation session = case sessionPresentation session of
+  Just presentation -> pure presentation
+  Nothing -> throwIO (VulkanInvariantViolation "presentation requires a window session")
 
 data SurfaceConfig = SurfaceConfig
   { surfaceWidth :: !Word32
@@ -254,41 +315,41 @@ data SurfaceConfig = SurfaceConfig
 surfaceConfig :: Session -> (Int, Int) -> IO (Maybe SurfaceConfig)
 surfaceConfig session (desiredWidth, desiredHeight)
   | desiredWidth <= 0 || desiredHeight <= 0 = pure Nothing
-  | otherwise = withOutput surfaceCapabilitiesKHRAbi $ \properties -> do
-      vkCheck "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"
-        (vkGetPhysicalDeviceSurfaceCapabilitiesKHR fns physical surface properties)
-      let dimension fieldOffset = peekByteOff properties fieldOffset
-      minImages <- dimension surfaceCapabilitiesKHR_minImageCount
-      maxImages <- dimension surfaceCapabilitiesKHR_maxImageCount
-      currentWidth <- dimension surfaceCapabilitiesKHR_currentExtent
-      currentHeight <- dimension (surfaceCapabilitiesKHR_currentExtent + 4)
-      minWidth <- dimension surfaceCapabilitiesKHR_minImageExtent
-      minHeight <- dimension (surfaceCapabilitiesKHR_minImageExtent + 4)
-      maxWidth <- dimension surfaceCapabilitiesKHR_maxImageExtent
-      maxHeight <- dimension (surfaceCapabilitiesKHR_maxImageExtent + 4)
-      transform <- dimension surfaceCapabilitiesKHR_currentTransform
-      composite <- dimension surfaceCapabilitiesKHR_supportedCompositeAlpha
-      usage <- dimension surfaceCapabilitiesKHR_supportedUsageFlags
-      let width = chooseExtent currentWidth minWidth maxWidth desiredWidth
-      let height = chooseExtent currentHeight minHeight maxHeight desiredHeight
-      if width == 0 || height == 0 then pure Nothing else do
-        when (usage .&. VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT == 0 || composite == 0) $
-          throwIO (VulkanCapabilityUnavailable "surface does not support color attachment presentation")
-        (format, colorSpace) <- chooseFormat fns physical surface
-        let imageCount = if maxImages == 0 then minImages + 1 else min maxImages (minImages + 1)
-        let compositeMode = if composite .&. VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR /= 0
-              then VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR else bit (countTrailingZeros composite)
-        let used = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT .|. (usage .&. VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
-        pure $ Just (SurfaceConfig width height format colorSpace imageCount transform compositeMode used)
+  | otherwise = do
+      WindowPresentation (Surface surface fns _) _ <- requirePresentation session
+      withOutput surfaceCapabilitiesKHRAbi $ \properties -> do
+        vkCheck "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"
+          (vkGetPhysicalDeviceSurfaceCapabilitiesKHR fns physical surface properties)
+        let dimension fieldOffset = peekByteOff properties fieldOffset
+        minImages <- dimension surfaceCapabilitiesKHR_minImageCount
+        maxImages <- dimension surfaceCapabilitiesKHR_maxImageCount
+        currentWidth <- dimension surfaceCapabilitiesKHR_currentExtent
+        currentHeight <- dimension (surfaceCapabilitiesKHR_currentExtent + 4)
+        minWidth <- dimension surfaceCapabilitiesKHR_minImageExtent
+        minHeight <- dimension (surfaceCapabilitiesKHR_minImageExtent + 4)
+        maxWidth <- dimension surfaceCapabilitiesKHR_maxImageExtent
+        maxHeight <- dimension (surfaceCapabilitiesKHR_maxImageExtent + 4)
+        transform <- dimension surfaceCapabilitiesKHR_currentTransform
+        composite <- dimension surfaceCapabilitiesKHR_supportedCompositeAlpha
+        usage <- dimension surfaceCapabilitiesKHR_supportedUsageFlags
+        let width = chooseExtent currentWidth minWidth maxWidth desiredWidth
+        let height = chooseExtent currentHeight minHeight maxHeight desiredHeight
+        if width == 0 || height == 0 then pure Nothing else do
+          when (usage .&. VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT == 0 || composite == 0) $
+            throwIO (VulkanCapabilityUnavailable "surface does not support color attachment presentation")
+          (format, colorSpace) <- chooseFormat fns physical surface
+          let imageCount = if maxImages == 0 then minImages + 1 else min maxImages (minImages + 1)
+          let compositeMode = if composite .&. VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR /= 0
+                then VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR else bit (countTrailingZeros composite)
+          let used = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT .|. (usage .&. VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+          pure $ Just (SurfaceConfig width height format colorSpace imageCount transform compositeMode used)
   where
-    fns = sessionInstanceFns session
     physical = adapterHandle (sessionAdapter session)
-    surface = sessionSurface session
     chooseExtent current lo hi desired
       | current == maxBound = min hi (max lo (fromIntegral desired))
       | otherwise = current
 
-chooseFormat :: InstanceFns -> VkPhysicalDevice -> VkSurfaceKHR -> IO (Word32, Word32)
+chooseFormat :: SurfaceFns -> VkPhysicalDevice -> VkSurfaceKHR -> IO (Word32, Word32)
 chooseFormat fns physical surface = do
   formats <- enumerate "vkGetPhysicalDeviceSurfaceFormatsKHR" surfaceFormatKHRAbi
     (vkGetPhysicalDeviceSurfaceFormatsKHR fns physical surface) $ \out ->
@@ -306,6 +367,7 @@ chooseFormat fns physical surface = do
 data Swapchain = Swapchain
   { swapchainHandle :: !VkSwapchainKHR
   , swapchainImages :: ![PresentImage]
+  , swapchainFns :: !SwapchainFns
   }
 
 data PresentImage = PresentImage
@@ -318,9 +380,10 @@ data PresentImage = PresentImage
 
 createSwapchain :: Scope -> Session -> SurfaceConfig -> IO Swapchain
 createSwapchain scope session config = do
-  swapchain <- own scope create (\handle -> vkDestroySwapchainKHR fns device handle nullPtr)
+  WindowPresentation (Surface surface _ _) wsi <- requirePresentation session
+  swapchain <- own scope (create surface wsi) (\handle -> vkDestroySwapchainKHR wsi device handle nullPtr)
   images <- enumerate "vkGetSwapchainImagesKHR" (Abi 8 8)
-    (\count out -> vkGetSwapchainImagesKHR fns device swapchain count (castPtr out)) (peek . castPtr)
+    (\count out -> vkGetSwapchainImagesKHR wsi device swapchain count (castPtr out)) (peek . castPtr)
   when (null images) (throwIO (VulkanInvariantViolation "Vulkan returned an empty swapchain"))
   owned <- forM images $ \image -> do
     view <- own scope (createImageView session image (surfaceFormat config) VK_IMAGE_ASPECT_COLOR_BIT)
@@ -328,18 +391,22 @@ createSwapchain scope session config = do
     ready <- own scope (createSemaphore session) (\handle -> vkDestroySemaphore fns device handle nullPtr)
     finished <- own scope (createFence session False) (\handle -> vkDestroyFence fns device handle nullPtr)
     PresentImage image view ready finished <$> newIORef False
-  pure (Swapchain swapchain owned)
+  pure (Swapchain swapchain owned wsi)
   where
     fns = sessionFns session
     device = sessionDevice session
-    create = withInfo VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR
-      [ U32 0, pointer (sessionSurface session), U32 (surfaceImages config)
+    create surface wsi = withInfo VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR
+      [ U32 0, pointer surface, U32 (surfaceImages config)
       , U32 (surfaceFormat config), U32 (surfaceColorSpace config)
       , extent2D (surfaceWidth config) (surfaceHeight config)
       , U32 1, U32 (surfaceUsage config), U32 VK_SHARING_MODE_EXCLUSIVE
       , U32 0, pointer nullPtr, U32 (surfaceTransform config), U32 (surfaceComposite config)
       , U32 VK_PRESENT_MODE_FIFO_KHR, U32 1, pointer nullPtr
-      ] $ \infoPtr -> newHandle "vkCreateSwapchainKHR" (vkCreateSwapchainKHR fns device infoPtr nullPtr)
+      ] $ \infoPtr -> newHandle "vkCreateSwapchainKHR" (vkCreateSwapchainKHR wsi device infoPtr nullPtr)
+
+acquireNextImage :: Session -> Swapchain -> Word64 -> VkSemaphore -> VkFence -> Ptr Word32 -> IO Int32
+acquireNextImage session swapchain =
+  vkAcquireNextImageKHR (swapchainFns swapchain) (sessionDevice session) (swapchainHandle swapchain)
 
 createImageView :: Session -> VkImage -> Word32 -> Word32 -> IO VkImageView
 createImageView session image format aspect =
@@ -399,7 +466,7 @@ present session swapchain image index = mask_ $ do
           with index $ \indices ->
             withInfoNext VK_STRUCTURE_TYPE_PRESENT_INFO_KHR fenceInfo
               [U32 1, pointer waits, U32 1, pointer swapchains, pointer indices, pointer nullPtr] $ \presentInfo -> do
-                result <- vkQueuePresentKHR (sessionFns session) (sessionQueue session) presentInfo
+                result <- vkQueuePresentKHR (swapchainFns swapchain) (sessionQueue session) presentInfo
                 -- These results enqueue the operation even if the surface rejects it.
                 when (result `elem` [VK_SUCCESS, VK_SUBOPTIMAL_KHR, VK_ERROR_OUT_OF_DATE_KHR, VK_ERROR_SURFACE_LOST_KHR]) $
                   writeIORef (presentPending image) True
@@ -414,6 +481,7 @@ newHandle label create = alloca $ \out -> do
   pure handle
 
 withNames :: [String] -> (Word32 -> Ptr CString -> IO a) -> IO a
+withNames [] use = use 0 nullPtr
 withNames names use = withMany withCString names $ \encoded ->
   withArray encoded (use (fromIntegral (length names)))
 

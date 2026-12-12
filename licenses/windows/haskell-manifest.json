@@ -1,0 +1,301 @@
+[
+  {
+    "package": "Win32",
+    "version": "2.14.2.1",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/Win32-2.14.2.1/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "array",
+    "version": "0.5.8.0",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/array-0.5.8.0/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "base",
+    "version": "4.22.0.0",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/base-4.22.0.0/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "binary",
+    "version": "0.8.9.3",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/binary-0.8.9.3/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "bytestring",
+    "version": "0.12.2.0",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/bytestring-0.12.2.0/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "containers",
+    "version": "0.8",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/containers-0.8/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "deepseq",
+    "version": "1.5.1.0",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/deepseq-1.5.1.0/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "directory",
+    "version": "1.3.10.0",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/directory-1.3.10.0/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "exceptions",
+    "version": "0.10.11",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/exceptions-0.10.11/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "file-io",
+    "version": "0.1.5",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/file-io-0.1.5/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "filepath",
+    "version": "1.5.4.0",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/filepath-1.5.4.0/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "ghc-boot-th",
+    "version": "9.14.1",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/ghc-boot-th-9.14.1/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "ghc-internal",
+    "version": "9.1401.0",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/ghc-internal-9.1401.0/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "ghc-prim",
+    "version": "0.13.1",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/ghc-prim-0.13.1/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "mtl",
+    "version": "2.3.1",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/mtl-2.3.1/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "os-string",
+    "version": "2.0.8",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://hackage.haskell.org/package/os-string-2.0.8/os-string-2.0.8.tar.gz",
+    "sourceSha256": "02794279dd30282e7b0d45a860dda50ee26a92b1461f5da4545f62dab4172686",
+    "notices": [
+      {
+        "path": "haskell/os-string-2.0.8/LICENSE.txt",
+        "sha256": "ab5d673bec862e824a264b00113a4ba4fe3edfd303fa7175da85d4e1c7e595cd"
+      }
+    ]
+  },
+  {
+    "package": "pretty",
+    "version": "1.1.3.6",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/pretty-1.1.3.6/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "process",
+    "version": "1.6.26.1",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/process-1.6.26.1/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "rts",
+    "version": "1.0.3",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/rts-1.0.3/GHC-LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "stm",
+    "version": "2.5.3.1",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/stm-2.5.3.1/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "template-haskell",
+    "version": "2.24.0.0",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/template-haskell-2.24.0.0/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "time",
+    "version": "1.15",
+    "declaredLicense": "BSD-2-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/time-1.15/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  },
+  {
+    "package": "transformers",
+    "version": "0.6.1.2",
+    "declaredLicense": "BSD-3-Clause",
+    "source": "https://downloads.haskell.org/ghc/9.14.1/ghc-9.14.1-src.tar.xz",
+    "sourceSha256": null,
+    "notices": [
+      {
+        "path": "haskell/transformers-0.6.1.2/LICENSE.txt",
+        "sha256": "e06c13b8a117652621781c15d622bd4c62c568307954f7136955b4b656d14ec1"
+      }
+    ]
+  }
+]

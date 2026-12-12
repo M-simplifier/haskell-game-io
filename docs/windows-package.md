@@ -1,0 +1,84 @@
+# Play Tidal Glass: Studio on Windows
+
+Extract the whole Windows x64 ZIP and double-click **gameio.exe**. The studio
+opens in play mode. Fly with WASD or the arrow keys, drag to orbit the camera,
+and press Esc to close.
+
+The studio needs a Windows x64 PC with a Vulkan 1.3 driver, dynamic rendering,
+and D32 depth support. Play mode also needs Win32 presentation and
+surface/swapchain maintenance support (the KHR or EXT variants). Install an
+up-to-date driver from your GPU vendor. The driver normally installs the
+Windows Vulkan loader. [Khronos Vulkan Loader docs](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderApplicationInterface.md)
+
+Open PowerShell in the extracted folder to run the command-line tools.
+
+~~~powershell
+.\gameio.exe help
+.\gameio.exe play --mute
+.\gameio.exe check
+.\gameio.exe capture --at 10 --out still
+~~~
+
+Keep the DLL beside both executables. The package includes
+`gameio-audio-worker.exe` for consumers of the library's isolated WASAPI API.
+
+## Build the Windows ZIP from source
+
+Use the official GHC 9.14.1 Windows x64 binary distribution, Cabal 3.18.2.0,
+PowerShell 7.4 or newer, and `tar.exe` with Zstandard support. From the source
+checkout, run the following command. [GHC 9.14.1 downloads](https://downloads.haskell.org/ghc/9.14.1/)
+
+~~~powershell
+pwsh -NoProfile -File .\tools\Package.ps1
+~~~
+
+The script gets GNU MP 6.3.0 from two pinned MSYS2 archives. For a build without
+Internet access, provide the two archives using `-GmpBinaryArchive` and
+`-GmpSourceArchive`. The exact filenames, download URLs, and checksums are in
+`licenses/windows/gmp-package.json`. `-CabalConfig` accepts an existing
+Cabal configuration. The ZIP and its SHA-256 sidecar are written to
+`.work/package/`, next to the separate release build directory.
+
+The Windows GHC bindist supplies a static GMP implementation in `ghc-internal`.
+The release build passes the MSYS2 import library ahead of GHC's static
+archives. The packager reads both executables' PE imports and checks that the
+GMP function symbols are jumps through the import address table into
+`libgmp-10.dll`. It also checks the DLL's Windows imports and copies the
+notices for the build plan's Haskell dependency closure. `BUILD-INFO.json`
+records that audit, the compiler, the archive checksums, and the source
+revision when built from Git. Review a new compiler, DLL, or dependency version
+before using it to package a release.
+
+## Replace or rebuild the GNU MP DLL
+
+Both executables use GNU MP 6.3.0 (MSYS2 MINGW64 package revision 2) through
+`libgmp-10.dll`, distributed under the GNU Lesser General Public License
+version 3 or later. You may modify the library and reverse engineer the
+combined work to debug those modifications. The package includes the GNU
+GPL and LGPL license texts under `licenses/runtime/`. [GNU MP copying conditions](https://gmplib.org/manual/Copying.html)
+
+Close the application and its audio worker. Replace `libgmp-10.dll` beside the
+executables with an interface-compatible x64 DLL, then start the application
+again. Preserve the DLL name and GMP 6.3.0 exports, with 64-bit limbs and zero
+nail bits. Restore the original DLL to restore the original runtime.
+
+The ZIP contains the corresponding source in
+`sources/mingw-w64-gmp-6.3.0-2.src.tar.zst`. It includes the original upstream
+tarball and signature, the MSYS2 patches, and the `PKGBUILD` recipe. Extract it
+into a build directory, then open an MSYS2 MSYS shell with `base-devel` and the
+GMP signing key available. Run the following from the folder containing
+`PKGBUILD`. The `-s` option installs the recipe's build dependencies.
+[MSYS2 package build guide](https://www.msys2.org/wiki/Creating-Packages/), [GMP source and signing key](https://gmplib.org/)
+
+~~~bash
+MINGW_ARCH=mingw64 makepkg-mingw -s
+~~~
+
+Take `mingw64/bin/libgmp-10.dll` from the resulting x64 binary package.
+
+The Game IO code and original demo use the project's MIT license in `LICENSE`.
+The Haskell libraries and RTS, MinGW-w64 runtime, LLVM compiler runtime and
+libffi retain their original terms. The GMP binary's notices also include
+the GCC Runtime Library Exception. The Windows ZIP carries these notices and
+the game's audio codec notices under `licenses/`. Windows system DLLs and
+the GPU driver are supplied by the host.

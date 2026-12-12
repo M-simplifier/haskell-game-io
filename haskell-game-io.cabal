@@ -1,8 +1,10 @@
 cabal-version: 3.0
 name: haskell-game-io
-version: 0.1.0.0
-synopsis: Native Windows game IO in Haskell
-description: Direct Windows game IO with Haskell-owned state and rendering.
+version: 0.2.0.0
+synopsis: Composable game rendering and deterministic replay in Haskell
+description: Describe a frame as a graph of pure Haskell expressions, compile typed shaders
+    to SPIR-V, and see the same simulation on screen or offscreen. Includes native
+    Windows x64 Vulkan, WASAPI audio and the Tidal Glass studio.
 category: Game
 license: MIT
 license-file: LICENSE
@@ -11,10 +13,16 @@ maintainer: M-simplifier
 build-type: Simple
 tested-with: GHC == 9.6.7, GHC == 9.14.1
 extra-doc-files: README.md, docs/design-contracts.md, docs/audio-validation.md,
-    docs/jpeg-validation.md, docs/image-compatibility.md, licenses/audio-codecs.txt
+    docs/jpeg-validation.md, docs/image-compatibility.md, licenses/audio-codecs.txt,
+    docs/compositor.md, docs/renderer.md, docs/shaders.md, docs/aperture.md,
+    docs/motion.md, docs/replay.md, docs/studio.md, docs/input.md,
+    docs/visibility.md, docs/windows-package.md, docs/performance.md, docs/score.md,
+    docs/tidal-glass.csv, site/assets/eclipse.webp
 extra-source-files: AGENTS.md, tests/AudioCodecs.hs, tests/AudioNative.hs,
     tests/JpegCheck.hs, tests/ImageCompatibility.hs, tests/image-compatibility-fixtures.py,
-    tests/compile-fail/ShaderEscapedBinding.hs
+    tests/compile-fail/ShaderEscapedBinding.hs, tools/Package.ps1,
+    licenses/windows/*.json, licenses/windows/runtime/*.txt,
+    licenses/windows/haskell/**/*.txt
 
 source-repository head
   type: git
@@ -30,11 +38,18 @@ library core
   visibility: public
   hs-source-dirs: src
   exposed-modules:
+    GameIO.Graphics.Aperture
+    GameIO.Graphics.Graph
     GameIO.Graphics.Plan
     GameIO.Graphics.Shader
+    GameIO.Graphics.Surface
+    GameIO.Graphics.Visibility
     GameIO.Image
     GameIO.Input
     GameIO.Input.Event
+    GameIO.Motion
+    GameIO.Replay
+    GameIO.Studio
     GameIO.Text
     GameIO.Text.Atlas
     GameIO.UI
@@ -43,6 +58,9 @@ library core
     GameIO.Image.Jpeg
     GameIO.Image.Jpeg.Raster
     GameIO.Image.Jpeg.Syntax
+    GameIO.Motion.Rig
+    GameIO.Motion.Skin
+    GameIO.Motion.Transform
     GameIO.Text.Binary
     GameIO.Text.CFF
     GameIO.Text.Outline
@@ -61,15 +79,27 @@ library
   build-depends: haskell-game-io:audio, haskell-game-io:core, haskell-game-io:graphics
   reexported-modules:
     GameIO.Audio,
+    GameIO.Audio.Score,
     GameIO.Graphics,
+    GameIO.Graphics.Aperture,
+    GameIO.Graphics.Compositor,
+    GameIO.Graphics.Graph,
     GameIO.Graphics.Plan,
+    GameIO.Graphics.Screen,
+    GameIO.Graphics.Probe,
     GameIO.Graphics.Shader,
+    GameIO.Graphics.Surface,
+    GameIO.Graphics.Visibility,
     GameIO.Image,
     GameIO.Input,
     GameIO.Input.Event,
+    GameIO.Motion,
     GameIO.Platform,
     GameIO.Platform.Borderless,
     GameIO.Platform.Icon,
+    GameIO.Replay,
+    GameIO.Studio,
+    GameIO.Studio.Native,
     GameIO.Text,
     GameIO.Text.Atlas,
     GameIO.Text.Render,
@@ -83,21 +113,29 @@ library graphics
   hs-source-dirs: src/native
   exposed-modules:
     GameIO.Graphics
+    GameIO.Graphics.Compositor
+    GameIO.Graphics.Screen
+    GameIO.Graphics.Probe
     GameIO.Platform
     GameIO.Platform.Borderless
     GameIO.Platform.Icon
+    GameIO.Studio.Native
     GameIO.Text.Render
   other-modules:
+    GameIO.Graphics.Vulkan.Flight
     GameIO.Graphics.Vulkan.Layout
     GameIO.Graphics.Vulkan.Lifetime
     GameIO.Graphics.Vulkan.Pipeline
     GameIO.Graphics.Vulkan.Raw
+    GameIO.Graphics.Vulkan.Readback
     GameIO.Graphics.Vulkan.Resources
     GameIO.Graphics.Vulkan.Session
+    GameIO.Graphics.Vulkan.Telemetry
     GameIO.Platform.Win32
   build-depends:
     bytestring >= 0.11 && < 0.13,
     containers >= 0.6 && < 0.9,
+    directory >= 1.3 && < 1.4, filepath >= 1.4 && < 1.6,
     haskell-game-io:core
   if os(windows) && arch(x86_64)
     extra-libraries: gdi32, kernel32, user32
@@ -109,7 +147,7 @@ library audio
   ghc-options: -O2
   visibility: public
   hs-source-dirs: src/native
-  exposed-modules: GameIO.Audio
+  exposed-modules: GameIO.Audio, GameIO.Audio.Score
   other-modules:
     GameIO.Audio.Codec.Mp3
     GameIO.Audio.Codec.Mp3DSP
@@ -198,9 +236,10 @@ test-suite audio-mixer
     GameIO.Audio.Codec.Source
     GameIO.Audio.Mixer
     GameIO.Audio.PCM
+    GameIO.Audio.Score
     GameIO.Audio.Types
     GameIO.Audio.Wav
-  build-depends: binary, bytestring, containers
+  build-depends: binary, bytestring, containers, directory
 
 test-suite graphics-lifetime
   import: checked
@@ -213,4 +252,158 @@ test-suite graphics-lifetime
   if os(windows) && arch(x86_64)
     extra-libraries: kernel32
   else
+    buildable: False
+
+executable gameio
+  import: checked
+  hs-source-dirs: examples/tidal
+  main-is: Main.hs
+  other-modules:
+    Cockpit
+    Command
+    Director
+    Flight
+    Inspect
+    Tidal
+    Tidal.Core
+    Tidal.Ocean
+    Tidal.Orrery
+    Tidal.Optics
+    Tidal.Pilot
+    Tidal.Sound
+    Tidal.Sound.Music
+    Tidal.Sound.Synthesis
+    Tidal.Whale
+  ghc-options: -threaded -rtsopts -with-rtsopts=-N2 -O2
+  build-depends:
+    array >= 0.5 && < 0.6, bytestring >= 0.11 && < 0.13, containers >= 0.6 && < 0.9,
+    directory >= 1.3 && < 1.4, filepath >= 1.4 && < 1.6, transformers >= 0.6 && < 0.7,
+    haskell-game-io:core, haskell-game-io:graphics, haskell-game-io:audio
+  if !(os(windows) && arch(x86_64))
+    buildable: False
+
+common native-example
+  ghc-options: -threaded -rtsopts
+  build-depends: bytestring, containers, haskell-game-io:graphics, haskell-game-io:core
+  if !(os(windows) && arch(x86_64))
+    buildable: False
+
+executable ripple
+  import: checked, native-example
+  hs-source-dirs: examples
+  main-is: Ripple.hs
+
+executable renderer-bench
+  import: checked, native-example
+  hs-source-dirs: bench
+  main-is: Renderer.hs
+  ghc-options: -O2
+
+executable renderer-check
+  import: checked, native-example
+  hs-source-dirs: tests
+  main-is: GraphicsRenderer.hs
+
+executable compositor-check
+  import: checked, native-example
+  hs-source-dirs: tests
+  main-is: Compositor.hs
+
+executable shader-check
+  import: checked, native-example
+  hs-source-dirs: tests
+  main-is: ShaderGPU.hs
+
+executable aperture-gpu
+  import: checked, native-example
+  hs-source-dirs: tests
+  main-is: ApertureGPU.hs
+
+executable motion-gpu
+  import: checked, native-example
+  hs-source-dirs: tests
+  main-is: MotionGPU.hs
+
+executable input-native
+  import: checked, native-example
+  hs-source-dirs: tests
+  main-is: InputNative.hs
+  extra-libraries: user32, kernel32
+
+common core-test
+  hs-source-dirs: test
+  build-depends: bytestring, containers, haskell-game-io:core
+
+test-suite graph-laws
+  import: checked, core-test
+  type: exitcode-stdio-1.0
+  main-is: GraphLaws.hs
+
+test-suite shader-laws
+  import: checked, core-test
+  type: exitcode-stdio-1.0
+  main-is: ShaderLaws.hs
+
+test-suite aperture-laws
+  import: checked, core-test
+  type: exitcode-stdio-1.0
+  main-is: ApertureLaws.hs
+
+test-suite replay-laws
+  import: checked, core-test
+  type: exitcode-stdio-1.0
+  main-is: ReplayLaws.hs
+
+test-suite motion-laws
+  import: checked, core-test
+  type: exitcode-stdio-1.0
+  main-is: MotionLaws.hs
+
+test-suite input-laws
+  import: checked, core-test
+  type: exitcode-stdio-1.0
+  main-is: InputLaws.hs
+
+test-suite studio-laws
+  import: checked, core-test
+  type: exitcode-stdio-1.0
+  main-is: StudioLaws.hs
+  hs-source-dirs: examples/tidal
+  other-modules: Flight, Director, Command
+
+test-suite visibility-laws
+  import: checked, core-test
+  type: exitcode-stdio-1.0
+  main-is: VisibilityLaws.hs
+
+executable visibility-bench
+  import: checked
+  hs-source-dirs: bench
+  main-is: Visibility.hs
+  ghc-options: -O2
+  build-depends: haskell-game-io:core
+
+executable visibility-gpu
+  import: checked, native-example
+  hs-source-dirs: tests
+  main-is: VisibilityGPU.hs
+
+executable studio-native
+  import: checked, native-example
+  hs-source-dirs: tests, examples/tidal
+  main-is: StudioNative.hs
+  other-modules: Cockpit, Director, Flight, Tidal, Tidal.Core, Tidal.Ocean,
+                 Tidal.Optics, Tidal.Orrery, Tidal.Pilot, Tidal.Whale
+  ghc-options: -O2
+  build-depends: directory, filepath, transformers >= 0.6 && < 0.7
+
+test-suite tidal-sound
+  import: checked
+  type: exitcode-stdio-1.0
+  hs-source-dirs: tests, examples/tidal
+  main-is: TidalSound.hs
+  other-modules: Flight, Tidal.Sound, Tidal.Sound.Music, Tidal.Sound.Synthesis
+  ghc-options: -O2 -threaded
+  build-depends: array, bytestring, directory, haskell-game-io:audio
+  if !(os(windows) && arch(x86_64))
     buildable: False
