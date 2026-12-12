@@ -180,12 +180,16 @@ readReport clock results measured report = do
   frame <- readPair results 0
   passes <- forM (zip [0..] (reportPasses report)) $ \(index, pass) -> do
     pair <- if index < measured then readPair results (passQueryStart index) else pure Nothing
-    let elapsed = elapsedNSec clock <$> (pair >>= insideFrame clock frame)
-    pure pass { passGPUNSec = elapsed }
+    let !elapsed = duration (pair >>= insideFrame clock frame)
+    pure $! pass { passGPUNSec = elapsed }
   pure report
-    { reportMetrics = (reportMetrics report) { frameGPUNSec = elapsedNSec clock <$> frame }
+    { reportMetrics = (reportMetrics report) { frameGPUNSec = duration frame }
     , reportPasses = passes
     }
+  where
+    -- Reports can outlive the scene. Retain just the numeric duration.
+    duration Nothing = Nothing
+    duration (Just ticks) = Just $! elapsedNSec clock ticks
 
 readPair :: Ptr Word64 -> Int -> IO (Maybe (Word64, Word64))
 readPair results first = do

@@ -11,7 +11,7 @@
 module GameIO.Graphics.Shader
   ( ShaderStage(..)
   , Expr(VertexPosition, VertexUV, VertexColor, VertexNormal, VertexExtra,
-      InstanceRoot, InstanceParameters, InstanceColor, Homogeneous, Transform,
+      InstanceIndex, InstanceRoot, InstanceParameters, InstanceColor, Homogeneous, Transform,
       InterpolatedUV, InterpolatedColor, InterpolatedPosition, InterpolatedNormal,
       InterpolatedSourcePosition, InterpolatedSourceNormal, InterpolatedExtra, Derivative, FrontFacing,
       FragmentCoordinates, SampleTexture, SampleAt, Multiply, Constant4,
@@ -58,6 +58,7 @@ module GameIO.Graphics.Shader
   , evaluateVertex
   , evaluateVertexWith
   , evaluateVertexSampled
+  , evaluateVertexInstance
   , evaluateFragment
   , evaluateFragmentWithDepth
   , textureBinding
@@ -113,7 +114,9 @@ data FloatBinaryOp = AddF | SubtractF | MultiplyF | DivideF | Minimum | Maximum 
 data FloatTernaryOp = Clamp | Mix | Smoothstep deriving (Eq, Show)
 data FloatComparison = Less | LessEqual | Greater | EqualF deriving (Eq, Show)
 data BooleanOp = Both | EitherTrue deriving (Eq, Show)
-data UnsignedOp = MultiplyU | Xor | AndBits | RightShift deriving (Eq, Show)
+-- | 'ModuloU' yields zero when its divisor is zero.
+-- 'RightShift' yields zero for all shift counts of 32 or more.
+data UnsignedOp = MultiplyU | Xor | AndBits | RightShift | ModuloU deriving (Eq, Show)
 data TextureSlot = Texture0 | Texture1 | Texture2 | Texture3 deriving (Eq, Ord, Enum, Bounded, Show)
 data DerivativeAxis = ScreenX | ScreenY deriving (Eq, Show)
 
@@ -147,6 +150,8 @@ data Expr local (stage :: ShaderStage) value where
   VertexColor :: Expr local 'VertexStage Vec4
   VertexNormal :: Expr local 'VertexStage Vec3
   VertexExtra :: Expr local 'VertexStage Vec2
+  -- | Zero-based index within a draw. Every vertex of an instance sees the same value.
+  InstanceIndex :: Expr local 'VertexStage Word32
   InstanceRoot :: Expr local 'VertexStage Vec4
   InstanceParameters :: Expr local 'VertexStage Vec4
   InstanceColor :: Expr local 'VertexStage Vec4
@@ -360,7 +365,7 @@ type TextureLookup = TextureSlot -> Vec2 -> Color
 type UniformLookup = UniformSlot -> Vec4
 
 data Inputs stage where
-  VertexInputs :: !Mat4 -> !Vertex -> !(Maybe InstanceData) -> TextureLookup -> UniformLookup -> Inputs 'VertexStage
+  VertexInputs :: !Mat4 -> !Vertex -> !Word32 -> !(Maybe InstanceData) -> TextureLookup -> UniformLookup -> Inputs 'VertexStage
   FragmentInputs :: !FragmentQuad -> !QuadLane -> TextureLookup -> UniformLookup -> Inputs 'FragmentStage
 
 evaluateVertex :: VertexShader -> Mat4 -> Vertex -> (Vec4, Vec2, Color)
@@ -374,9 +379,15 @@ evaluateVertexWith shader parameters matrix vertex =
 
 evaluateVertexSampled :: VertexShader -> TextureLookup -> UniformLookup -> Mat4 -> Vertex -> Maybe InstanceData
                       -> VertexResult
-evaluateVertexSampled shader textures parameters matrix vertex instanceData = evaluate (vertexBody shader)
+evaluateVertexSampled shader = evaluateVertexInstance shader 0
+
+-- | Evaluate one invocation at the given zero-based draw index. The optional
+-- instance record supplies stream attributes, independently of the draw index.
+evaluateVertexInstance :: VertexShader -> Word32 -> TextureLookup -> UniformLookup -> Mat4 -> Vertex
+                       -> Maybe InstanceData -> VertexResult
+evaluateVertexInstance shader index textures parameters matrix vertex instanceData = evaluate (vertexBody shader)
   where
-    inputs = VertexInputs matrix vertex instanceData textures parameters
+    inputs = VertexInputs matrix vertex index instanceData textures parameters
     evaluate body = case body of
       VertexLet expression next -> evaluate (next (bindEvaluated inputs (\scope -> interpret scope expression)))
       VertexOutputs clip uv color position normal source sourceN extra -> VertexResult
@@ -502,13 +513,14 @@ interpretPrepared inputs expression = case expression of
   VertexColor -> withVertex inputs $ \(_, _, color, _) _ -> colorVec color
   VertexNormal -> withVertex inputs $ \(_, _, _, normal) _ -> normal
   VertexExtra -> case inputs of
-    VertexInputs _ vertex instanceData _ _ -> maybe (vertexExtra vertex) (const (Vec2 0 0)) instanceData
+    VertexInputs _ vertex _ instanceData _ _ -> maybe (vertexExtra vertex) (const (Vec2 0 0)) instanceData
+  InstanceIndex -> case inputs of VertexInputs _ _ index _ _ _ -> index
   InstanceRoot -> withVertex inputs $ \_ -> maybe zero4 (\(InstanceData root _ _ _) -> root)
   InstanceParameters -> withVertex inputs $ \_ -> maybe zero4 (\(InstanceData _ parameters _ _) -> parameters)
   InstanceColor -> withVertex inputs $ \_ -> maybe (Vec4 1 1 1 1) (\(InstanceData _ _ (r,g,b,a) _) ->
     Vec4 (unorm r) (unorm g) (unorm b) (unorm a))
   Homogeneous expr -> case interpretPrepared inputs expr of Vec3 x y z -> Vec4 x y z 1
-  Transform expr -> case inputs of VertexInputs matrix _ _ _ _ -> transformVec4 matrix (interpretPrepared inputs expr)
+  Transform expr -> case inputs of VertexInputs matrix _ _ _ _ _ -> transformVec4 matrix (interpretPrepared inputs expr)
   InterpolatedUV -> sampleUV (fragmentAt inputs)
   InterpolatedColor -> colorVec (sampleColor (fragmentAt inputs))
   InterpolatedPosition -> samplePosition (fragmentAt inputs)
@@ -556,7 +568,7 @@ interpretPrepared inputs expression = case expression of
   Select _ condition yes no -> interpretPrepared inputs (if interpretPrepared inputs condition then yes else no)
   If _ condition yes no -> interpretPrepared inputs (if interpretPrepared inputs condition then yes else no)
   Uniform slot -> case inputs of
-    VertexInputs _ _ _ _ uniformValue -> uniformValue slot
+    VertexInputs _ _ _ _ _ uniformValue -> uniformValue slot
     FragmentInputs _ _ _ uniformValue -> uniformValue slot
   UnsignedLiteral literal -> literal
   SignedBits expr -> fromInteger (truncate (interpretPrepared inputs expr))
@@ -584,7 +596,7 @@ unorm :: Word8 -> Float
 unorm byte = fromIntegral byte / 255
 
 withVertex :: Inputs 'VertexStage -> ((Vec3, Vec2, Color, Vec3) -> Maybe InstanceData -> a) -> a
-withVertex (VertexInputs _ vertex instanceData _ _) use =
+withVertex (VertexInputs _ vertex _ instanceData _ _) use =
   let raw@(position, _, _, _) = vertexValues vertex
       attrs = case instanceData of
         Nothing -> raw
@@ -592,7 +604,7 @@ withVertex (VertexInputs _ vertex instanceData _ _) use =
   in use attrs instanceData
 
 texturesFor :: Inputs stage -> TextureLookup
-texturesFor (VertexInputs _ _ _ sample _) = sample
+texturesFor (VertexInputs _ _ _ _ sample _) = sample
 texturesFor (FragmentInputs _ _ sample _) = sample
 
 fragmentAt :: Inputs 'FragmentStage -> FragmentSample
@@ -730,7 +742,8 @@ evalUnsigned op = case op of
   MultiplyU -> (*)
   Xor -> xor
   AndBits -> (.&.)
-  RightShift -> \x bits -> x `shiftR` fromIntegral bits
+  RightShift -> \x bits -> if bits < 32 then x `shiftR` fromIntegral bits else 0
+  ModuloU -> \x divisor -> x `rem` max 1 divisor
 
 type Id = Word32
 
@@ -785,6 +798,7 @@ data ModuleState = ModuleState
   , globalVariables :: ![Id]
   , samplerVariables :: ![(TextureSlot, Id)]
   , parameterVariable :: !(Maybe Id)
+  , instanceIndexVariable :: !(Maybe Id)
   , activeBlock :: !Id
   , constants :: !(Map.Map (Word32, Id, [Word32]) Id)
   , graphKeys :: !(Map.Map Node Id)
@@ -1257,6 +1271,7 @@ lowerNode env expr = case expr of
     VertexEnv _ vars -> case vertexStreams vars of
       OrdinaryStream _ _ _ extra -> load (vec2Type types) extra
       InstancedStream{} -> lower env (MakeVec2 0 0)
+  InstanceIndex -> instanceIndexInput types >>= load (unsignedType types)
   InstanceRoot -> case env of
     VertexEnv _ vars -> case vertexStreams vars of
       OrdinaryStream{} -> lower env (Constant4 zero4)
@@ -1415,9 +1430,31 @@ lowerNode env expr = case expr of
     bounded <- extended (floatType types) glslFClamp [argument, lowerBound, upperBound]
     value OpConvertFToU (unsignedType types) [bounded]
   UnsignedBinary op lhs rhs -> do
-    arguments <- traverse (lower env) [lhs, rhs]
-    value (case op of MultiplyU -> OpIMul; Xor -> OpBitwiseXor; AndBits -> OpBitwiseAnd;
-                       RightShift -> OpShiftRightLogical) (unsignedType types) arguments
+    left <- lower env lhs
+    right <- lower env rhs
+    let ty = unsignedType types
+        binary opcode = value opcode ty [left, right]
+    case op of
+      MultiplyU -> binary OpIMul
+      Xor -> binary OpBitwiseXor
+      AndBits -> binary OpBitwiseAnd
+      RightShift -> case rhs of
+        UnsignedLiteral bits
+          | bits < 32 -> binary OpShiftRightLogical
+          | otherwise -> declare OpConstant ty [0]
+        _ -> do
+          -- Even the unselected operand must not shift by the word width.
+          zero <- declare OpConstant ty [0]
+          mask <- declare OpConstant ty [31]
+          width <- declare OpConstant ty [32]
+          valid <- value OpULessThan (boolType types) [right, width]
+          amount <- value OpBitwiseAnd ty [right, mask]
+          shifted <- value OpShiftRightLogical ty [left, amount]
+          value OpSelect ty [valid, shifted, zero]
+      ModuloU -> do
+        one <- declare OpConstant ty [1]
+        divisor <- extended ty glslUMax [right, one]
+        value OpUMod ty [left, divisor]
   LetExpr local continuation -> do
     identifier <- lower env local
     result <- lower env (continuation (Bound (Emitted identifier)))
@@ -1481,6 +1518,18 @@ parameterBlock types = Emit $ \state ->
           (identifier, updated) = defineParameter state
       in (identifier, updated { parameterVariable = Just identifier })
 
+instanceIndexInput :: Types -> Emit Id
+instanceIndexInput types = Emit $ \state ->
+  case instanceIndexVariable state of
+    Just identifier -> (identifier, state)
+    Nothing ->
+      let Emit defineIndex = do
+            index <- variable storageInput (unsignedType types)
+            decorate index decorateBuiltIn [builtInInstanceIndex]
+            pure index
+          (identifier, updated) = defineIndex state
+      in (identifier, updated { instanceIndexVariable = Just identifier })
+
 compile :: Word32 -> [Word32] -> (Id -> Emit ()) -> [Word32]
 compile stage executionModes makeModule =
   header ++ concatMap encode (preamble ++ body)
@@ -1489,7 +1538,7 @@ compile stage executionModes makeModule =
       entry <- newId
       makeModule entry
       pure entry
-    (entryPoint, final) = assemble (ModuleState 1 [] [] [] [] [] [] [] [] Nothing 0
+    (entryPoint, final) = assemble (ModuleState 1 [] [] [] [] [] [] [] [] Nothing Nothing 0
       Map.empty Map.empty IntMap.empty IntMap.empty 0 Map.empty IntMap.empty)
     header = [0x07230203, 0x00010400, 0, nextId final, 0]
     preamble = [Instruction OpCapability [capability] | capability <- capabilityShader : reverse (extraCapabilities final)] ++
@@ -1672,6 +1721,9 @@ decorateOffset = 35
 builtInPosition :: Word32
 builtInPosition = 0
 
+builtInInstanceIndex :: Word32
+builtInInstanceIndex = 43
+
 image2D :: Word32
 image2D = 1
 
@@ -1746,6 +1798,9 @@ pattern OpBitcast = 124
 pattern OpIMul :: Word32
 pattern OpIMul = 132
 
+pattern OpUMod :: Word32
+pattern OpUMod = 137
+
 pattern OpBitwiseXor :: Word32
 pattern OpBitwiseXor = 198
 
@@ -1787,6 +1842,9 @@ glslFMin = 37
 
 glslFMax :: Word32
 glslFMax = 40
+
+glslUMax :: Word32
+glslUMax = 41
 
 glslPow :: Word32
 glslPow = 26

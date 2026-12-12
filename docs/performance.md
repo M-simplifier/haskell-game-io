@@ -6,6 +6,9 @@ are fast. This test retains the individual frames, including the slowest one.
 
 [Download the frame data](tidal-glass.csv) · [Dynamic geometry comparison](renderer.md) · [Visibility tests](visibility.md)
 
+For the follow-up, see [diagnosing late frames](frame-pacing.md) and the
+[eleven-pass station sequence](last-platform.md#frame-times).
+
 ## Run the experiment
 
 From a Windows x64 checkout, use a fresh directory for each result.

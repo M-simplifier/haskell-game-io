@@ -111,3 +111,15 @@ and far clipping and rounding. Its second pass reads the composited depth
 attachment with two channels of precision and tests depth-one equality
 separately. `--capture` writes the color and depth-probe PNGs using the
 supplied path prefix.
+
+## Reading depth back into a lens
+
+With a perspective camera, the raw D32 channel is nonlinear. Use
+`linearDepth near far z` to obtain positive eye depth along the camera
+axis, or `reciprocalDepth near far z` for a lens whose blur scales with
+inverse distance. Both take the same near and far distances as
+`perspectiveMat4`. The far endpoint stays at the far plane when the
+texture is clear. Invalid projections and nonfinite samples yield zero.
+The inverse-depth form blends the two reciprocals directly to avoid
+cancellation near the far plane. Depth quantization has already occurred
+in the attachment and cannot be undone.

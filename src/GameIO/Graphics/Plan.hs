@@ -4,6 +4,9 @@ module GameIO.Graphics.Plan
   , vertexValues
   , vertexExtra
   , InstanceData(..)
+  , InstanceCount
+  , instanceCount
+  , instanceCountValue
   , Vec2(..)
   , Vec3(..)
   , Vec4(..)
@@ -81,6 +84,18 @@ data Vertex
 -- reads only the two vectors and the four normalized color bytes.
 data InstanceData = InstanceData !Vec4 !Vec4 !(Word8, Word8, Word8, Word8) !Word32 deriving (Eq, Show)
 
+-- | The number of repetitions for a procedural draw. Zero draws nothing.
+newtype InstanceCount = InstanceCount Word32 deriving (Eq, Ord, Show)
+
+-- | Check the count before narrowing it to Vulkan's unsigned 32-bit argument.
+instanceCount :: Int -> Either PlanError InstanceCount
+instanceCount count
+  | count < 0 || toInteger count > toInteger (maxBound :: Word32) = Left (InvalidInstanceCount count)
+  | otherwise = Right (InstanceCount (fromIntegral count))
+
+instanceCountValue :: InstanceCount -> Word32
+instanceCountValue (InstanceCount count) = count
+
 data Vec2 = Vec2 !Float !Float deriving (Eq, Show)
 data Vec3 = Vec3 !Float !Float !Float deriving (Eq, Show)
 data Vec4 = Vec4 !Float !Float !Float !Float deriving (Eq, Show)
@@ -107,6 +122,7 @@ data PlanError
   | IncompleteTriangles !Int
   | InvalidVertex !Int
   | IndexOutsideMesh !Word32 !Int
+  | InvalidInstanceCount !Int
   | InvalidProjection
   | DegenerateCamera
   deriving (Eq, Show)

@@ -4,13 +4,53 @@ Describe a world, the light that reaches the camera and the sound that reaches
 the player in Haskell. Run the same scene in a window, photograph a single
 tick from five angles, or follow the depth of a pixel through the renderer.
 
-[**Explore the four-camera film**](https://m-simplifier.github.io/haskell-game-io/) ·
-[**Windows x64 download**](https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.2.0.0) ·
+[**Watch Last Platform**](https://m-simplifier.github.io/haskell-game-io/last-platform-en.html) ·
+[**Windows x64 download**](https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.3.0.0) ·
 [**日本語の技術解説**](https://m-simplifier.github.io/haskell-game-io/implementation.html)
 
-[![Tidal Glass. A blue winged pilot flies through a turning brass orrery toward an eclipse.](site/assets/eclipse.webp)](https://m-simplifier.github.io/haskell-game-io/)
+## Last Platform
+
+[![A traveller and her reflection reach for each other across a sheet of glass.](site/assets/platform.webp)](https://m-simplifier.github.io/haskell-game-io/last-platform-en.html)
+
+The last train passes. My reflection lifts her hand before I do.
+
+Extract the [Windows package](docs/windows-package.md) and open
+`last-platform.exe`. Move the pointer to lean closer, turn the wheel to
+change the rain, or press **Space** and step with the arrow keys.
+Press **P** to save a photograph. The film loops every 24 seconds.
+The online player stacks two synchronized recordings in the same video
+so you can wipe between wet and dry. The native player renders each frame
+from [the scene](examples/station/Platform.hs) and synthesizes
+[the score](examples/station/Nocturne.hs).
+
+Try these shots from a source checkout on Windows x64.
+
+```powershell
+cabal run last-platform -- still --at 10.55 --size 1920x1080 --out glass.png
+cabal run last-platform -- still --at 10.55 --size 1920x1080 --rain 0 --out clear.png
+cabal run beacon -- 3.2 lamps.png
+```
+
+* Give [two actors different clocks](docs/animation.md) and watch the
+  hands meet in [Blocking](examples/station/Actor/Blocking.hs).
+* Pass a Haskell record to [both shader stages](docs/program.md). Shape
+  the scene with [parametric meshes](docs/geometry.md). Put
+  [rain in the air](docs/field.md), [mist over the tracks](docs/atmosphere.md)
+  and [overlapping droplets on the pane](docs/transparency.md).
+* [Measure a full take](docs/last-platform.md) or record a sequence with
+  its 48 kHz stereo soundtrack.
+
+## Follow the shadows in Beacon
+
+[![A porcelain rabbit watches a brass orrery beneath a clock.](site/assets/beacon.webp)](https://m-simplifier.github.io/haskell-game-io/implementation-en.html#beacon)
+
+Follow the shadow of a clock hand across a porcelain ear. The
+[lighting guide](docs/lighting.md) shows where to move a lamp, change
+the glaze and inspect the sun's depth map in [Beacon.hs](examples/Beacon.hs).
 
 ## Fly Tidal Glass
+
+[![Tidal Glass. A blue winged pilot flies through a turning brass orrery toward an eclipse.](site/assets/eclipse.webp)](https://m-simplifier.github.io/haskell-game-io/)
 
 Extract the entire [Windows package](docs/windows-package.md) and open
 `gameio.exe`. The first launch synthesizes the score and rehearses both
@@ -80,6 +120,15 @@ the graphics component, also depend on `:core` to import the portable modules.
 See [GettingStarted.hs](examples/GettingStarted.hs) for the local mixer.
 The optional `gameio-audio-worker` gives `openIsolatedAudio` its own process.
 
+**Moving from 0.2.** Allow 0.3 in your package bounds. Add `WorldField`
+to exhaustive matches on `WorldDraw` and `ModuloU` to matches on
+`UnsignedOp`. New vertex expressions can read `InstanceIndex`. The
+`RightShift` result is defined as zero for counts of 32 or more on the
+host and the GPU. Code that already supplies per-instance records can
+keep doing so. Use [fields](docs/field.md) when the shader can generate
+each instance from its index and common inputs. In Windows packages
+both players now live under `Haskell-Game-IO-Studio`.
+
 **Moving from 0.1.** Update any Cabal upper bound below 0.2, then check
 exhaustive pattern matches on extended public types and the [wheel-event
 fix](docs/input.md). Existing frame and render-pass calls remain available.
@@ -107,7 +156,7 @@ be built on its own with `cabal build lib:core`.
 Text supports TrueType fonts and collections and OpenType CFF 1 outlines.
 Horizontal layout uses Unicode scalar clusters and has limited shaping.
 The image codecs cover PNG including Adam7, baseline and progressive
-Huffman JPEG, and uncompressed BMP with bitfields. The demo uses a planar
+Huffman JPEG, and uncompressed BMP with bitfields. Tidal Glass uses a planar
 reflection with wave distortion and sorted transparency. Reflections omit
 the pilot and individual sparks. Intersecting transparent surfaces can
 require splitting or a custom compositing pass.
@@ -125,14 +174,21 @@ cabal run visibility-gpu
 cabal run motion-gpu
 cabal run input-native
 cabal run studio-native -- test-flight
+cabal run last-platform -- check
+cabal run program-check
+cabal run atmosphere-check
+cabal run lighting-check
+cabal run transparency-check
+cabal run field-check
 ```
 
 [Frame timings and raw samples](docs/performance.md) ·
+[Late frames](docs/frame-pacing.md) ·
 [Design contracts](docs/design-contracts.md) ·
 [Audio measurements](docs/audio-validation.md) ·
 [Image compatibility](docs/image-compatibility.md) ·
 [JPEG comparisons](docs/jpeg-validation.md)
 
-Game IO and the original demo are [MIT licensed](LICENSE). Keep the
+Game IO and its original scenes are [MIT licensed](LICENSE). Keep the
 [codec notices](licenses/audio-codecs.txt) and review the [Windows
 redistribution notes](docs/windows-package.md) before shipping a binary.

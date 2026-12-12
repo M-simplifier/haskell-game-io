@@ -14,6 +14,7 @@ const mediaTypes = {
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
   ".webp": "image/webp",
   ".png": "image/png",
   ".mp4": "video/mp4",
@@ -83,7 +84,7 @@ async function links(page) {
   assert.deepEqual(broken, [], "Broken project-page links");
   const sources = await page.locator('a[href*="/haskell-game-io/"]').evaluateAll((anchors) => anchors.map((a) => a.href));
   for (const url of sources) {
-    const match = new URL(url).pathname.match(/^\/M-simplifier\/haskell-game-io\/(blob|tree)\/main\/(.+)$/);
+    const match = new URL(url).pathname.match(/^\/M-simplifier\/haskell-game-io\/(blob|tree)\/(?:main|v0\.3\.0\.0)\/(.+)$/);
     if (match) {
       const info = await stat(resolve(site, "..", match[2]));
       assert.equal(info.isFile(), match[1] === "blob", url);
@@ -177,6 +178,15 @@ async function checkPlayer(page, device) {
 }
 
 async function checkPlates(page, device) {
+  const beacon = page.locator("#beacon video");
+  assert.ok(await beacon.evaluate(v => v.paused && v.muted && v.loop && v.controls));
+  await beacon.evaluate(v => v.play());
+  await page.waitForFunction(() => document.querySelector("#beacon video").currentTime > 0.2);
+  assert.deepEqual(await beacon.evaluate(v => {
+    v.pause();
+    return [v.videoWidth, v.videoHeight, Math.round(v.duration)];
+  }), [960, 720, 12]);
+  if (device !== "narrow") await page.locator("#beacon").screenshot({ path: join(previews, `beacon-${device}.png`) });
   const clean = (text) => text.replace(/\s+/g, "");
   const snippets = await page.locator("[data-source]").evaluateAll((elements) =>
     elements.map((el) => [el.dataset.source, el.textContent]));
@@ -217,6 +227,80 @@ async function checkPlates(page, device) {
     }
   }
   assert.equal(await image.getAttribute("alt"), original);
+}
+
+
+async function station(page, device) {
+  const media = page.locator("#film video");
+  const command = page.locator("#command");
+  assert.ok(await media.evaluate(v => v.muted && v.paused));
+  assert.ok(await page.locator("#poster").isVisible());
+  await page.locator('[data-cue="12"]').click();
+  await page.waitForFunction(() => {
+    const v = document.querySelector("#film video");
+    return !document.querySelector("#film canvas").hidden && v.paused && !v.seeking &&
+      Math.floor(v.currentTime * 30) === 360;
+  });
+  await page.locator('[data-view="compare"]').click();
+  const split = page.locator(".split input");
+  await split.press("Home");
+  await split.press("ArrowRight");
+  assert.equal(await split.inputValue(), "1");
+  await split.evaluate(el => {
+    el.value = "45";
+    el.dispatchEvent(new Event("input"));
+  });
+  assert.ok(await page.evaluate(() => {
+    const target = document.querySelector("#film canvas");
+    const video = document.querySelector("#film video");
+    const ref = document.createElement("canvas");
+    const w = ref.width = target.width, h = ref.height = target.height;
+    const c = ref.getContext("2d");
+    c.drawImage(video,0,video.videoHeight/2,video.videoWidth,video.videoHeight/2,0,0,w,h);
+    const dry = c.getImageData(0,0,w,h).data;
+    c.drawImage(video,0,0,video.videoWidth,video.videoHeight/2,0,0,w,h);
+    const wet = c.getImageData(0,0,w,h).data;
+    const output = target.getContext("2d").getImageData(0,0,w,h).data;
+    let difference = 0, error = 0, samples = 0;
+    for(let i=0;i<output.length;i+=28) {
+      const ratio = (i/4%w)/w;
+      if (Math.abs(ratio-0.45)<0.01) continue;
+      const expected = ratio<0.45 ? dry : wet;
+      difference += Math.abs(dry[i] - wet[i]);
+      error += Math.abs(output[i] - expected[i]);
+      samples++;
+    }
+    return difference / samples > 0.5 && error / samples < 1.3;
+  }), "The divider must reveal the actual second take");
+  assert.match(await command.textContent(), /--at 12 --rain 1/);
+  await page.locator('[data-view="dry"]').click();
+  assert.match(await command.textContent(), /--at 12 --rain 0/);
+  await page.locator("#seek").press("End");
+  await page.waitForFunction(() => {
+    const v = document.querySelector("#film video");
+    return !v.seeking && Math.floor(v.currentTime*30) === 719;
+  });
+  await page.locator(".play").click();
+  await page.waitForFunction(() => {
+    const v = document.querySelector("#film video");
+    return !v.paused && v.currentTime > 0.1 && v.currentTime < 3;
+  });
+  await page.locator('[data-view="rain"]').click();
+  assert.ok(await media.evaluate(v=>!v.paused));
+  await page.locator(".sound").click();
+  assert.ok(await media.evaluate(v=>!v.muted));
+  await page.locator(".sound").click();
+  await page.locator(".play").click();
+  assert.ok(await media.evaluate(v=>v.paused && v.muted));
+  await page.locator('[data-cue="4"]').click();
+  await page.locator('[data-view="compare"]').click();
+  await page.waitForFunction(() => {
+    const v = document.querySelector("#film video");
+    return !v.seeking && Math.floor(v.currentTime * 30) === 120;
+  });
+  if (device === "desktop" || device === "mobile") {
+    await page.locator("#film").screenshot({path:join(previews,'compare-'+device+'.png')});
+  }
 }
 
 async function check() {
@@ -281,6 +365,19 @@ async function check() {
         assert.deepEqual(errors, [], route + " browser errors or third-party requests");
         console.log(`${route} at ${width}px: links, layout and console OK`);
       }
+      for (const [entry,lang] of [["last-platform","ja"],["last-platform-en","en"]]) {
+        await page.goto(root + entry + ".html");
+        assert.equal(await page.locator("html").getAttribute("lang"), lang);
+        await page.locator("#poster").evaluate(image=>image.decode());
+        await verifyLayout(page,width);
+        await links(page);
+        if (device === "desktop" || device === "mobile") {
+          await page.screenshot({path:join(previews,entry+"-"+device+".png"),fullPage:true});
+        }
+        if (lang === "ja") await station(page,device);
+        await verifyLayout(page,width);
+        assert.deepEqual(errors, [], entry);
+      }
       await page.close();
     }
     const plain = await browser.newPage({ javaScriptEnabled: false });
@@ -297,6 +394,10 @@ async function check() {
       }
       assert.equal(await plain.locator("[data-copy]:visible").count(), 0);
     }
+    await plain.goto(root + "last-platform.html");
+    assert.ok(await plain.locator("#poster").isVisible());
+    assert.ok(await plain.locator("a[href$='.mp4']").isVisible());
+    assert.ok(await plain.locator(".controls").isHidden());
     await plain.close();
     const blocked = await browser.newPage();
     await blocked.route(/\.webm$/, (route) => route.abort());
@@ -307,6 +408,11 @@ async function check() {
     await blocked.locator("[data-camera=side]").click();
     assert.match(await blocked.locator("[data-capture]").textContent(), /--at 0 --views side/);
     assert.ok(await blocked.locator(".display img").isVisible());
+    await blocked.goto(root + "last-platform.html");
+    await blocked.locator(".premiere").click();
+    await blocked.locator(".failure").waitFor();
+    assert.ok(await blocked.locator("#poster").isVisible());
+    assert.ok(await blocked.locator(".controls").isHidden());
     await blocked.close();
     console.log("Camera cuts, cold seek, playback, mute, plate selection and fallbacks OK");
   } finally {

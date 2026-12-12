@@ -1,16 +1,21 @@
-# Play Tidal Glass: Studio on Windows
+# Haskell Game IO Studio on Windows
 
-Extract the whole Windows x64 ZIP and double-click **gameio.exe**. The studio
-opens in play mode. Fly with WASD or the arrow keys, drag to orbit the camera,
-and press Esc to close.
+Extract the entire Windows x64 ZIP and open the `Haskell-Game-IO-Studio` folder.
+Double-click the executable for the work you want to open.
 
-The studio needs a Windows x64 PC with a Vulkan 1.3 driver, dynamic rendering,
+- **Tidal Glass: Studio** (`gameio.exe`) opens in flight mode. Fly with WASD
+  or the arrow keys, drag to orbit the camera, and press Esc to close.
+- **Last Platform** (`last-platform.exe`) plays a 24-second scene at a rainy
+  railway terminus. Move the pointer to shift your viewpoint. Press Space to
+  pause or resume, H to show the controls, and Esc to close.
+
+The works run on a Windows x64 PC with a Vulkan 1.3 driver, dynamic rendering,
 and D32 depth support. Play mode also needs Win32 presentation and
 surface/swapchain maintenance support (the KHR or EXT variants). Install an
 up-to-date driver from your GPU vendor. The driver normally installs the
 Windows Vulkan loader. [Khronos Vulkan Loader docs](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderApplicationInterface.md)
 
-Open PowerShell in the extracted folder to run the command-line tools.
+Open PowerShell in the extracted folder to run Tidal Glass commands.
 
 ~~~powershell
 .\gameio.exe help
@@ -19,7 +24,15 @@ Open PowerShell in the extracted folder to run the command-line tools.
 .\gameio.exe capture --at 10 --out still
 ~~~
 
-Keep the DLL beside both executables. The package includes
+Run Last Platform commands with `Start-Process -Wait` so PowerShell waits for
+the windowed executable to write its output.
+
+~~~powershell
+Start-Process -Wait -FilePath .\last-platform.exe -ArgumentList 'check', '--out', 'last-platform-check.ndjson'
+Start-Process -Wait -FilePath .\last-platform.exe -ArgumentList 'still', '--at', '9', '--out', 'last-platform.png'
+~~~
+
+Keep `libgmp-10.dll` beside the executables. The package also includes
 `gameio-audio-worker.exe` for consumers of the library's isolated WASAPI API.
 
 ## Build the Windows ZIP from source
@@ -36,12 +49,13 @@ The script gets GNU MP 6.3.0 from two pinned MSYS2 archives. For a build without
 Internet access, provide the two archives using `-GmpBinaryArchive` and
 `-GmpSourceArchive`. The exact filenames, download URLs, and checksums are in
 `licenses/windows/gmp-package.json`. `-CabalConfig` accepts an existing
-Cabal configuration. The ZIP and its SHA-256 sidecar are written to
+Cabal configuration. The packager writes
+`Haskell-Game-IO-Studio-<version>-Windows-x64.zip` and its SHA-256 sidecar to
 `.work/package/`, next to the separate release build directory.
 
 The Windows GHC bindist supplies a static GMP implementation in `ghc-internal`.
 The release build passes the MSYS2 import library ahead of GHC's static
-archives. The packager reads both executables' PE imports and checks that the
+archives. The packager reads each executable's PE imports and checks that the
 GMP function symbols are jumps through the import address table into
 `libgmp-10.dll`. It also checks the DLL's Windows imports and copies the
 notices for the build plan's Haskell dependency closure. `BUILD-INFO.json`
@@ -51,16 +65,16 @@ before using it to package a release.
 
 ## Replace or rebuild the GNU MP DLL
 
-Both executables use GNU MP 6.3.0 (MSYS2 MINGW64 package revision 2) through
+All three executables use GNU MP 6.3.0 (MSYS2 MINGW64 package revision 2) through
 `libgmp-10.dll`, distributed under the GNU Lesser General Public License
 version 3 or later. You may modify the library and reverse engineer the
 combined work to debug those modifications. The package includes the GNU
 GPL and LGPL license texts under `licenses/runtime/`. [GNU MP copying conditions](https://gmplib.org/manual/Copying.html)
 
-Close the application and its audio worker. Replace `libgmp-10.dll` beside the
-executables with an interface-compatible x64 DLL, then start the application
-again. Preserve the DLL name and GMP 6.3.0 exports, with 64-bit limbs and zero
-nail bits. Restore the original DLL to restore the original runtime.
+Close both works and any running audio worker. Replace `libgmp-10.dll` beside
+the executables with an interface-compatible x64 DLL, then start either work.
+Preserve the DLL name and GMP 6.3.0 exports, with 64-bit limbs and zero nail
+bits. Restore the original DLL to restore the original runtime.
 
 The ZIP contains the corresponding source in
 `sources/mingw-w64-gmp-6.3.0-2.src.tar.zst`. It includes the original upstream
@@ -76,7 +90,8 @@ MINGW_ARCH=mingw64 makepkg-mingw -s
 
 Take `mingw64/bin/libgmp-10.dll` from the resulting x64 binary package.
 
-The Game IO code and original demo use the project's MIT license in `LICENSE`.
+The Game IO code and the two included works use the project's MIT license in
+`LICENSE`.
 The Haskell libraries and RTS, MinGW-w64 runtime, LLVM compiler runtime and
 libffi retain their original terms. The GMP binary's notices also include
 the GCC Runtime Library Exception. The Windows ZIP carries these notices and

@@ -1,6 +1,6 @@
 -- | Offscreen recording and measurements for a sequence of scene samples.
 module GameIO.Studio.Native
-  ( Job(..), Capture(..), RunError(..), runFrames
+  ( Job(..), Capture(..), RunError(..), runFrames, publishNewFile
   , RunReport(..), FrameMeasurement(..), FrameTiming(..), CaptureOutcome(..)
   , PngFailure(..), PngOperation(..), PngTiming(..), RunSummary(..), PassSummary(..)
   , DurationMetric(..), DurationStats(..), runRecords
@@ -41,7 +41,7 @@ import GameIO.Graphics
 import GameIO.Graphics.Compositor (Compositor, Picture, submitPhotograph, submitPicture)
 import GameIO.Image (ImageError, encodePng, rgbaImage)
 import GameIO.Studio (Value(..))
-import System.Directory (canonicalizePath, doesDirectoryExist, removeFile)
+import System.Directory (canonicalizePath, doesDirectoryExist, makeAbsolute, removeFile)
 import System.FilePath ((</>), normalise)
 import System.IO.Error (ioeGetErrorString, ioeGetLocation)
 
@@ -233,7 +233,9 @@ runFrames renderer compositor extent@(width, height) capture jobs = do
   where
     run calibration sceneSpan execution = do
       origin <- getMonotonicTimeNSec
-      let sceneOrigin = case jobs of
+      -- A lazy origin would retain the head of the job list, including
+      -- each rendered picture, even in modes that never consult its time.
+      let !sceneOrigin = case jobs of
             Job _ _ time _ : _ -> time
             [] -> 0
       case execution of
@@ -507,6 +509,19 @@ writeTemporary handle bytes = BSU.unsafeUseAsCStringLen bytes $ \(initial, lengt
               when (count == 0 || count > chunk) (throwIO (PngInvalidWriteCount chunk count))
               loop (source `plusPtr` count) (remaining - count)
     in loop initial lengthBytes
+
+-- | Move a closed, temporary file to a new name on its own volume. The
+-- destination is reserved by the move itself. Failure raises an IOException
+-- and leaves cleanup of the temporary file to the caller.
+publishNewFile :: FilePath -> FilePath -> IO ()
+publishNewFile temporary destination = do
+  from <- nativePath <$> makeAbsolute temporary
+  to <- nativePath <$> makeAbsolute destination
+  result <- try @PngFailure (publishPng from to)
+  case result of
+    Right () -> pure ()
+    Left PngDestinationExists -> ioError (userError ("Output already exists: " ++ destination))
+    Left failure -> ioError (userError ("Could not publish " ++ destination ++ " (" ++ show failure ++ ")"))
 
 -- MoveFileExW without replace or copy flags publishes on the same volume and
 -- fails if another process created the destination. The temporary file is

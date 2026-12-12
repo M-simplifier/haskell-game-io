@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Haskell Game IO — Haskell でゲームを描く</title>
-  <meta name="description" content="Windows 向けのゲーム開発ライブラリ。Haskell と Vulkan で描いた Tidal Glass の飛行を4つの視点から見られます。">
+  <meta name="description" content="Haskell と Vulkan で描く Windows 向けゲーム開発ライブラリ。『雨の終着駅』と Tidal Glass の映像を撮影条件を変えて見られます。">
   <meta name="theme-color" content="#f6f5ef">
   <link rel="canonical" href="https://m-simplifier.github.io/haskell-game-io/">
   <link rel="alternate" hreflang="ja" href="https://m-simplifier.github.io/haskell-game-io/">
   <link rel="alternate" hreflang="en" href="https://m-simplifier.github.io/haskell-game-io/en.html">
   <meta property="og:title" content="Haskell Game IO — Haskell でゲームを描く">
-  <meta property="og:description" content="Windows 向けのゲーム開発ライブラリ。Haskell と Vulkan で描いた Tidal Glass の飛行を4つの視点から見られます。">
+  <meta property="og:description" content="Haskell と Vulkan で描く Windows 向けゲーム開発ライブラリ。『雨の終着駅』と Tidal Glass の映像を撮影条件を変えて見られます。">
   <meta property="og:image" content="https://m-simplifier.github.io/haskell-game-io/assets/eclipse.webp">
   <meta property="og:url" content="https://m-simplifier.github.io/haskell-game-io/">
   <meta property="og:type" content="website">
@@ -37,6 +37,16 @@
       <h1><img src="assets/wordmark.svg" alt="Haskell Game IO" width="994" height="104"></h1>
       <p>描画も音も Haskell で書ける、Windows 向けゲーム開発ライブラリ。</p>
     </div>
+    <a class="new-reel wrap" href="last-platform.html">
+      <img src="assets/platform.webp" alt="ホームで向かい合う女性と、窓の奥の青い影。" width="1152" height="648" fetchpriority="high">
+      <div>
+        <span class="reel-date">02 &nbsp;/&nbsp; VULKAN &nbsp;·&nbsp; 00:24</span>
+        <h2>雨の<br>終着駅</h2>
+        <p>電車が来るたび、窓の向こうの私だけ、少し先へ進む。</p>
+        <span class="reel-enter">雨を切り替えて観る <span aria-hidden="true">↗</span></span>
+      </div>
+    </a>
+    <div class="previous-reel wrap"><span>01 &nbsp;/&nbsp; TIDAL GLASS &nbsp;·&nbsp; 00:20</span> 4台のカメラで追う飛行</div>
     <figure class="feature wrap" id="projects">
       <div id="screen">
         <div class="projector" data-projector>
@@ -152,6 +162,7 @@
           <a href="assets/eclipse.webp"><img src="assets/eclipse.webp" width="1920" height="1080" alt="裂け目を抜けた先。青い翼の飛び手の正面に、黒い太陽が浮かんでいます。" loading="lazy"></a>
         </figure>
         <div class="aside-list" id="features">
+          <a href="implementation.html#beacon"><span>Beacon</span>うさぎの耳に落ちる時計の影を追う</a>
           <a href="implementation.html#input"><span>Replay</span>入力を記録して、飛行を再現する</a>
           <a href="implementation.html#memory"><span>Compositor</span>画像をいつ再利用できるか決める</a>
           <a href="implementation.html#shaders"><span>Shader</span>Haskell の式を GPU で計算する</a>
@@ -175,9 +186,9 @@
       <div class="section-index label"><span>04</span> 試してみる</div>
       <div class="get">
         <h2>自分で飛ぶ。</h2>
-        <p>Windows x64 なら、<a href="https://github.com/M-simplifier/haskell-game-io/releases">リリース一覧</a>から <code>Tidal-Glass-Studio</code> の ZIP をダウンロードし、展開して <code>gameio.exe</code> を開いてください。映像だけを楽しめる、音楽付きの MP4 もあります。</p>
+        <p>Windows x64 用の ZIP を展開します。<code>gameio.exe</code> で空を飛べます。<code>last-platform.exe</code> を開くと、駅のホームで雨量と視点を変えられます。</p>
         <div class="downloads">
-          <a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.2.0.0/Tidal-Glass-Studio-0.2.0.0-Windows-x64.zip">Windows x64 <span>ZIP ↓</span></a>
+          <a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.3.0.0/Haskell-Game-IO-Studio-0.3.0.0-Windows-x64.zip">Windows x64 <span>ZIP ↓</span></a>
           <a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.2.0.0/Tidal-Glass-1080p.mp4">映像を保存 <span>MP4 ↓</span></a>
         </div>
         <figure class="frame live-studio">

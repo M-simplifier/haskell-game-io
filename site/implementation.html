@@ -62,6 +62,7 @@
         <ol>
           <li><a href="#gpu">2枚を重ねる</a></li>
           <li><a href="#shaders">光の縁を描く</a></li>
+          <li><a href="#beacon">光と影を動かす</a></li>
           <li><a href="#memory">画像を再利用する</a></li>
           <li><a href="#input">時刻を決める</a></li>
           <li><a href="#audio">音の位置を決める</a></li>
@@ -110,6 +111,20 @@ radius a =
           <p><code>a</code> は中心から見た角度、<code>clock</code> は飛行の時刻です。頂点を縁に並べるときも、画素が穴の内側かどうかを決めるときも、同じ <code>radius</code> を使います。別々の式を調整して輪郭を合わせる手間が省けます。</p>
           <p><code>S.Scalar l s</code> は GPU に渡す式です。型の <code>s</code> が頂点とフラグメントの計算を区別します。上の関数はどちらでも使えますが、画面上の座標 <code>FragmentCoordinates</code> を頂点の計算で読むと、型が合いません。ライブラリは組み立てた式を SPIR-V に変換し、Vulkan に渡します。</p>
           <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/tidal/Tidal/Optics.hs">Optics.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Graphics/Surface.hs">Surface.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Graphics/Shader.hs">Shader.hs</a></div>
+        </section>
+        <section id="beacon">
+          <h2>うさぎの耳を横切るのは？</h2>
+          <p>床の目盛りをたどってみてください。画面の外に、大きな時計があります。針が回るたびに、白い磁器の耳を影がなでていきます。</p>
+          <figure class="beacon">
+            <video aria-label="陶器のうさぎと真鍮の天球儀" muted loop playsinline controls preload="none" poster="assets/beacon.webp" src="assets/beacon.webm" width="960" height="720"></video>
+            <figcaption>Beacon &nbsp;/&nbsp; 00:12 &nbsp;·&nbsp; 無音</figcaption>
+          </figure>
+          <p>一度目は太陽の位置から、光が届く距離を記録します。二度目は手前のカメラから描き、光がどこで遮られたかを近くの9点で調べます。影の縁を柔らかくしながら、釉薬には鋭い光を残せます。</p>
+          <div class="shell">
+            <div class="shell-label"><span>PowerShell</span><button type="button" data-copy aria-live="polite" hidden>コピー</button></div>
+            <pre><code>cabal run beacon -- 3.2 lamps.png</code></pre>
+          </div>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/Beacon.hs">Beacon.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/lighting.md">光源を変えて撮る</a><a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.3.0.0/Beacon.mp4">MP4 ↓</a></div>
         </section>
         <section id="memory">
           <h2>いつ画像を上書きできるか</h2>

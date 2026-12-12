@@ -10,7 +10,7 @@ module GameIO.Graphics.Surface
   , uniform, scale, dot, norm, unit, reflect, mix, clamp, saturate
   , minE, maxE, smoothstep, fract, floorE, atan2E, fwidth, choose, branch
   , noise2, phaseHG, fresnel, filmic
-  , Surface(..), surface, Geometry(..), geometry, Light(..), shade
+  , Surface(..), surface, Geometry(..), geometry, Light(..), shade, reflectedLight
   , Transfer(..), through, veil, medium, glass
   , Distance, disk, roundedBox, union, intersection, subtractShape, coverage
   ) where
@@ -187,7 +187,12 @@ data Light l
 -- Fresnel and a Lambert diffuse lobe. Light count is a Haskell specialization
 -- choice. Drive each light's values through uniforms for animation.
 shade :: Geometry l -> Surface l -> [Light l] -> F l Vec3
-shade hit material lights = emission material + sum (map illuminate lights)
+shade hit material lights = emission material + sum (map (reflectedLight hit material) lights)
+
+-- | The contribution of one light, excluding 'emission'. Use this when
+-- accumulating lights in a shader loop or applying a per-light mask.
+reflectedLight :: Geometry l -> Surface l -> Light l -> F l Vec3
+reflectedLight hit material = illuminate
   where
     n = unit (normal hit)
     view = unit (towardEye hit)
