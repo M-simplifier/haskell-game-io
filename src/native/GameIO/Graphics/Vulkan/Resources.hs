@@ -37,7 +37,10 @@ createBuffer session bytes usage properties = mask_ $ do
   handle <- withInfo VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
     [U32 0, U64 bytes, U32 usage, U32 VK_SHARING_MODE_EXCLUSIVE, U32 0, pointer nullPtr] $ \create ->
       newHandle "vkCreateBuffer" (vkCreateBuffer fns device create nullPtr)
-  memory <- allocateMemory session (vkGetBufferMemoryRequirements fns device handle) properties
+  -- Prefer cached memory for device-to-host traffic, but keep coherent
+  -- memory the only extra requirement on devices without a cached heap.
+  let preferred = if usage == VK_BUFFER_USAGE_TRANSFER_DST_BIT then VK_MEMORY_PROPERTY_HOST_CACHED_BIT else 0
+  memory <- allocateMemory session (vkGetBufferMemoryRequirements fns device handle) properties preferred
     `onException` vkDestroyBuffer fns device handle nullPtr
   let buffer = Buffer handle memory bytes
   vkCheck "vkBindBufferMemory" (vkBindBufferMemory fns device handle memory 0)
@@ -71,12 +74,12 @@ destroyMappedBuffer session mapped = releaseWhenAllowed (sessionCleanup session)
   vkUnmapMemory (sessionFns session) (sessionDevice session) (bufferMemory (mappedBuffer mapped))
     `finally` destroyBuffer session (mappedBuffer mapped)
 
-allocateMemory :: Session -> (Ptr () -> IO ()) -> Word32 -> IO VkDeviceMemory
-allocateMemory session requirements properties = withOutput memoryRequirementsAbi $ \out -> do
+allocateMemory :: Session -> (Ptr () -> IO ()) -> Word32 -> Word32 -> IO VkDeviceMemory
+allocateMemory session requirements properties preferred = withOutput memoryRequirementsAbi $ \out -> do
   requirements out
   bytes <- peekByteOff out memoryRequirements_size
   types <- peekByteOff out memoryRequirements_memoryTypeBits
-  index <- memoryType session types properties
+  index <- memoryType session types properties preferred
   withInfo VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO [U64 bytes, U32 index] $ \create ->
     newHandle "vkAllocateMemory" (vkAllocateMemory (sessionFns session) (sessionDevice session) create nullPtr)
 
@@ -88,7 +91,7 @@ createImage session width height format usage = mask_ $ do
     , U32 usage, U32 VK_SHARING_MODE_EXCLUSIVE, U32 0, pointer nullPtr
     , U32 VK_IMAGE_LAYOUT_UNDEFINED
     ] $ \create -> newHandle "vkCreateImage" (vkCreateImage fns device create nullPtr)
-  memory <- allocateMemory session (vkGetImageMemoryRequirements fns device handle) VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+  memory <- allocateMemory session (vkGetImageMemoryRequirements fns device handle) VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT 0
     `onException` vkDestroyImage fns device handle nullPtr
   let image = Image handle memory
   vkCheck "vkBindImageMemory" (vkBindImageMemory fns device handle memory 0)
@@ -118,19 +121,12 @@ destroyImageWithView session image = releaseWhenAllowed (sessionCleanup session)
   vkDestroyImageView (sessionFns session) (sessionDevice session) (ownedImageView image) nullPtr
     `finally` destroyImage session (ownedImage image)
 
-data CommandBuffers = CommandBuffers
-  { drawCommands :: !VkCommandBuffer
-  , uploadCommands :: !VkCommandBuffer
-  }
-
-createCommandBuffers :: Scope -> Session -> IO CommandBuffers
-createCommandBuffers scope session = do
+createCommands :: Scope -> Session -> IO VkCommandBuffer
+createCommands scope session = do
   pool <- own scope create (\value -> vkDestroyCommandPool fns device value nullPtr)
   withInfo VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO
-    [pointer pool, U32 VK_COMMAND_BUFFER_LEVEL_PRIMARY, U32 2] $ \allocate ->
-      allocaArray 2 $ \out -> do
-        vkCheck "vkAllocateCommandBuffers" (vkAllocateCommandBuffers fns device allocate out)
-        CommandBuffers <$> peekElemOff out 0 <*> peekElemOff out 1
+    [pointer pool, U32 VK_COMMAND_BUFFER_LEVEL_PRIMARY, U32 1] $ \allocate ->
+      newHandle "vkAllocateCommandBuffers" (vkAllocateCommandBuffers fns device allocate)
   where
     fns = sessionFns session
     device = sessionDevice session
@@ -319,16 +315,22 @@ pokeInstances :: Ptr () -> [InstanceData] -> IO ()
 pokeInstances destination records = go destination records
   where
     go _ [] = pure ()
-    go ptr (InstanceData root parameters (r,g,b,a) tag : rest) = do
-      pokeVec4 ptr instanceRootOffset root
-      pokeVec4 ptr instanceParametersOffset parameters
-      pokeByteOff ptr instanceColorOffset r
-      pokeByteOff ptr (instanceColorOffset + 1) g
-      pokeByteOff ptr (instanceColorOffset + 2) b
-      pokeByteOff ptr (instanceColorOffset + 3) a
-      pokeByteOff ptr instanceTagOffset tag
+    go ptr (record : rest) = do
+      pokeInstance ptr record
       go (ptr `plusPtr` instanceStride) rest
-    pokeVec4 ptr offset (Vec4 x y z w) = do
+
+{-# INLINE pokeInstance #-}
+pokeInstance :: Ptr () -> InstanceData -> IO ()
+pokeInstance ptr (InstanceData root parameters (r,g,b,a) tag) = do
+  pokeVec4 instanceRootOffset root
+  pokeVec4 instanceParametersOffset parameters
+  pokeByteOff ptr instanceColorOffset r
+  pokeByteOff ptr (instanceColorOffset + 1) g
+  pokeByteOff ptr (instanceColorOffset + 2) b
+  pokeByteOff ptr (instanceColorOffset + 3) a
+  pokeByteOff ptr instanceTagOffset tag
+  where
+    pokeVec4 offset (Vec4 x y z w) = do
       pokeByteOff ptr offset x
       pokeByteOff ptr (offset + 4) y
       pokeByteOff ptr (offset + 8) z
@@ -344,13 +346,17 @@ withStaging session bytes =
   bracket (createMappedBuffer session bytes VK_BUFFER_USAGE_TRANSFER_SRC_BIT) (destroyMappedBuffer session)
 
 pokeVertices :: Ptr () -> [Vertex] -> IO ()
-pokeVertices destination vertices =
+pokeVertices destination vertices = appendVertices destination vertices >> pure ()
+
+-- Return the next free byte so adjacent batches can be packed in sequence.
+appendVertices :: Ptr () -> [Vertex] -> IO (Ptr ())
+appendVertices destination vertices =
   case vertexLayout of
     [position, uv, color, normal, extra] -> go (attributeOffset position) (attributeOffset uv)
       (attributeOffset color) (attributeOffset normal) (attributeOffset extra) destination vertices
     _ -> throwIO (VulkanInvariantViolation "unexpected vertex layout")
   where
-    go _ _ _ _ _ _ [] = pure ()
+    go _ _ _ _ _ base [] = pure base
     go position uv color normal extra base (vertex : rest) = case vertexValues vertex of
       (Vec3 x y z, Vec2 u v, Color r g b a, Vec3 nx ny nz) -> do
         pokeByteOff base position x

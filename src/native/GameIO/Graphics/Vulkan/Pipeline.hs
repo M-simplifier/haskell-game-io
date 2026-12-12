@@ -127,6 +127,7 @@ describeParameters session bindings buffer = mask_ $ do
   pure descriptor
 
 data PipelineMode = WorldDepth | WorldAlpha | WorldAdditive | OverlayBlend | OverlayReplace
+                  | WorldDepthLessOrEqual
   deriving (Eq, Ord, Show)
 
 data VertexInput = MeshVertices | InstancedCorners deriving (Eq, Enum)
@@ -253,12 +254,13 @@ withMultisample = withInfo VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_I
 
 withDepth :: PipelineMode -> (Ptr () -> IO a) -> IO a
 withDepth mode = withInfo VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
-  [U32 0, U32 enabled, U32 writeDepth, U32 VK_COMPARE_OP_LESS, U32 0, U32 0
+  [U32 0, U32 enabled, U32 writeDepth, U32 comparison, U32 0, U32 0
   , words32 (replicate 7 0), words32 (replicate 7 0), F32 0, F32 1
   ]
   where
-    enabled = if mode `elem` [WorldDepth, WorldAlpha, WorldAdditive] then 1 else 0
-    writeDepth = if mode == WorldDepth then 1 else 0
+    enabled = if mode `elem` [WorldDepth, WorldDepthLessOrEqual, WorldAlpha, WorldAdditive] then 1 else 0
+    writeDepth = if mode `elem` [WorldDepth, WorldDepthLessOrEqual] then 1 else 0
+    comparison = if mode == WorldDepthLessOrEqual then VK_COMPARE_OP_LESS_OR_EQUAL else VK_COMPARE_OP_LESS
 
 withBlend :: PipelineMode -> (Ptr () -> IO a) -> IO a
 withBlend mode use = withStruct (structure

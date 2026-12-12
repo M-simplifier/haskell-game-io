@@ -176,11 +176,6 @@ data InstanceFns = InstanceFns
   , vkGetPhysicalDeviceFormatProperties :: VkPhysicalDevice -> Word32 -> Ptr () -> IO ()
   , vkEnumerateDeviceExtensionProperties :: VkPhysicalDevice -> CString -> Ptr Word32 -> Ptr () -> IO Int32
   , vkCreateDevice :: VkPhysicalDevice -> Ptr () -> Ptr () -> Ptr VkDevice -> IO Int32
-  , vkCreateWin32SurfaceKHR :: VkInstance -> Ptr () -> Ptr () -> Ptr VkSurfaceKHR -> IO Int32
-  , vkDestroySurfaceKHR :: VkInstance -> VkSurfaceKHR -> Ptr () -> IO ()
-  , vkGetPhysicalDeviceSurfaceSupportKHR :: VkPhysicalDevice -> Word32 -> VkSurfaceKHR -> Ptr Word32 -> IO Int32
-  , vkGetPhysicalDeviceSurfaceCapabilitiesKHR :: VkPhysicalDevice -> VkSurfaceKHR -> Ptr () -> IO Int32
-  , vkGetPhysicalDeviceSurfaceFormatsKHR :: VkPhysicalDevice -> VkSurfaceKHR -> Ptr Word32 -> Ptr () -> IO Int32
   }
 
 loadInstanceFns :: (String -> IO (FunPtr ())) -> IO InstanceFns
@@ -195,7 +190,18 @@ loadInstanceFns address = InstanceFns
   <*> (callGetPhysicalDeviceFormatProperties . castFunPtr <$> address "vkGetPhysicalDeviceFormatProperties")
   <*> (callEnumerateDeviceExtensionProperties . castFunPtr <$> address "vkEnumerateDeviceExtensionProperties")
   <*> (callCreateDevice . castFunPtr <$> address "vkCreateDevice")
-  <*> (callCreateWin32SurfaceKHR . castFunPtr <$> address "vkCreateWin32SurfaceKHR")
+
+data SurfaceFns = SurfaceFns
+  { vkCreateWin32SurfaceKHR :: VkInstance -> Ptr () -> Ptr () -> Ptr VkSurfaceKHR -> IO Int32
+  , vkDestroySurfaceKHR :: VkInstance -> VkSurfaceKHR -> Ptr () -> IO ()
+  , vkGetPhysicalDeviceSurfaceSupportKHR :: VkPhysicalDevice -> Word32 -> VkSurfaceKHR -> Ptr Word32 -> IO Int32
+  , vkGetPhysicalDeviceSurfaceCapabilitiesKHR :: VkPhysicalDevice -> VkSurfaceKHR -> Ptr () -> IO Int32
+  , vkGetPhysicalDeviceSurfaceFormatsKHR :: VkPhysicalDevice -> VkSurfaceKHR -> Ptr Word32 -> Ptr () -> IO Int32
+  }
+
+loadSurfaceFns :: (String -> IO (FunPtr ())) -> IO SurfaceFns
+loadSurfaceFns address = SurfaceFns
+  <$> (callCreateWin32SurfaceKHR . castFunPtr <$> address "vkCreateWin32SurfaceKHR")
   <*> (callDestroySurfaceKHR . castFunPtr <$> address "vkDestroySurfaceKHR")
   <*> (callGetPhysicalDeviceSurfaceSupportKHR . castFunPtr <$> address "vkGetPhysicalDeviceSurfaceSupportKHR")
   <*> (callGetPhysicalDeviceSurfaceCapabilitiesKHR . castFunPtr <$> address "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")
@@ -236,11 +242,6 @@ data DeviceFns = DeviceFns
   { vkDestroyDevice :: VkDevice -> Ptr () -> IO ()
   , vkGetDeviceQueue :: VkDevice -> Word32 -> Word32 -> Ptr VkQueue -> IO ()
   , vkDeviceWaitIdle :: VkDevice -> IO Int32
-  , vkCreateSwapchainKHR :: VkDevice -> Ptr () -> Ptr () -> Ptr VkSwapchainKHR -> IO Int32
-  , vkDestroySwapchainKHR :: VkDevice -> VkSwapchainKHR -> Ptr () -> IO ()
-  , vkGetSwapchainImagesKHR :: VkDevice -> VkSwapchainKHR -> Ptr Word32 -> Ptr VkImage -> IO Int32
-  , vkAcquireNextImageKHR :: VkDevice -> VkSwapchainKHR -> Word64 -> VkSemaphore -> VkFence -> Ptr Word32 -> IO Int32
-  , vkQueuePresentKHR :: VkQueue -> Ptr () -> IO Int32
   , vkQueueSubmit :: VkQueue -> Word32 -> Ptr () -> VkFence -> IO Int32
   , vkCreateSemaphore :: VkDevice -> Ptr () -> Ptr () -> Ptr VkSemaphore -> IO Int32
   , vkDestroySemaphore :: VkDevice -> VkSemaphore -> Ptr () -> IO ()
@@ -310,11 +311,6 @@ loadDeviceFns address = DeviceFns
   <$> (callDestroyDevice . castFunPtr <$> address "vkDestroyDevice")
   <*> (callGetDeviceQueue . castFunPtr <$> address "vkGetDeviceQueue")
   <*> (callDeviceWaitIdle . castFunPtr <$> address "vkDeviceWaitIdle")
-  <*> (callCreateSwapchainKHR . castFunPtr <$> address "vkCreateSwapchainKHR")
-  <*> (callDestroySwapchainKHR . castFunPtr <$> address "vkDestroySwapchainKHR")
-  <*> (callGetSwapchainImagesKHR . castFunPtr <$> address "vkGetSwapchainImagesKHR")
-  <*> (callAcquireNextImageKHR . castFunPtr <$> address "vkAcquireNextImageKHR")
-  <*> (callQueuePresentKHR . castFunPtr <$> address "vkQueuePresentKHR")
   <*> (callQueueSubmit . castFunPtr <$> address "vkQueueSubmit")
   <*> (callCreateSemaphore . castFunPtr <$> address "vkCreateSemaphore")
   <*> (callDestroySemaphore . castFunPtr <$> address "vkDestroySemaphore")
@@ -377,6 +373,22 @@ loadDeviceFns address = DeviceFns
   <*> (callCmdResetQueryPool . castFunPtr <$> address "vkCmdResetQueryPool")
   <*> (callCmdWriteTimestamp . castFunPtr <$> address "vkCmdWriteTimestamp")
   <*> (callGetQueryPoolResults . castFunPtr <$> address "vkGetQueryPoolResults")
+
+data SwapchainFns = SwapchainFns
+  { vkCreateSwapchainKHR :: VkDevice -> Ptr () -> Ptr () -> Ptr VkSwapchainKHR -> IO Int32
+  , vkDestroySwapchainKHR :: VkDevice -> VkSwapchainKHR -> Ptr () -> IO ()
+  , vkGetSwapchainImagesKHR :: VkDevice -> VkSwapchainKHR -> Ptr Word32 -> Ptr VkImage -> IO Int32
+  , vkAcquireNextImageKHR :: VkDevice -> VkSwapchainKHR -> Word64 -> VkSemaphore -> VkFence -> Ptr Word32 -> IO Int32
+  , vkQueuePresentKHR :: VkQueue -> Ptr () -> IO Int32
+  }
+
+loadSwapchainFns :: (String -> IO (FunPtr ())) -> IO SwapchainFns
+loadSwapchainFns address = SwapchainFns
+  <$> (callCreateSwapchainKHR . castFunPtr <$> address "vkCreateSwapchainKHR")
+  <*> (callDestroySwapchainKHR . castFunPtr <$> address "vkDestroySwapchainKHR")
+  <*> (callGetSwapchainImagesKHR . castFunPtr <$> address "vkGetSwapchainImagesKHR")
+  <*> (callAcquireNextImageKHR . castFunPtr <$> address "vkAcquireNextImageKHR")
+  <*> (callQueuePresentKHR . castFunPtr <$> address "vkQueuePresentKHR")
 
 foreign import ccall safe "dynamic"
   callDestroyDevice :: FunPtr (VkDevice -> Ptr () -> IO ()) -> VkDevice -> Ptr () -> IO ()
@@ -727,6 +739,9 @@ pattern VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT = 0x00000100
 pattern VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT :: Word32
 pattern VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT = 0x00001000
 
+pattern VK_FORMAT_FEATURE_TRANSFER_SRC_BIT :: Word32
+pattern VK_FORMAT_FEATURE_TRANSFER_SRC_BIT = 0x00004000
+
 pattern VK_FORMAT_FEATURE_TRANSFER_DST_BIT :: Word32
 pattern VK_FORMAT_FEATURE_TRANSFER_DST_BIT = 0x00008000
 
@@ -883,6 +898,9 @@ pattern VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT = 0x00000002
 pattern VK_MEMORY_PROPERTY_HOST_COHERENT_BIT :: Word32
 pattern VK_MEMORY_PROPERTY_HOST_COHERENT_BIT = 0x00000004
 
+pattern VK_MEMORY_PROPERTY_HOST_CACHED_BIT :: Word32
+pattern VK_MEMORY_PROPERTY_HOST_CACHED_BIT = 0x00000008
+
 pattern VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT :: Word32
 pattern VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT = 0x00000001
 
@@ -939,6 +957,9 @@ pattern VK_INDEX_TYPE_UINT32 = 1
 
 pattern VK_COMPARE_OP_LESS :: Word32
 pattern VK_COMPARE_OP_LESS = 1
+
+pattern VK_COMPARE_OP_LESS_OR_EQUAL :: Word32
+pattern VK_COMPARE_OP_LESS_OR_EQUAL = 3
 
 pattern VK_COMPARE_OP_ALWAYS :: Word32
 pattern VK_COMPARE_OP_ALWAYS = 7

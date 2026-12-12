@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inside a frame — Haskell Game IO</title>
+  <meta name="description" content="Trace a frame of Tidal Glass to the Haskell functions that drive the simulation, compile shaders, composite images and schedule sound.">
+  <meta name="theme-color" content="#f6f5ef">
+  <link rel="canonical" href="https://m-simplifier.github.io/haskell-game-io/implementation-en.html">
+  <link rel="alternate" hreflang="ja" href="https://m-simplifier.github.io/haskell-game-io/implementation.html">
+  <link rel="alternate" hreflang="en" href="https://m-simplifier.github.io/haskell-game-io/implementation-en.html">
+  <meta property="og:title" content="Inside a frame — Haskell Game IO">
+  <meta property="og:description" content="Trace a frame of Tidal Glass to the Haskell functions that drive the simulation, compile shaders, composite images and schedule sound.">
+  <meta property="og:image" content="https://m-simplifier.github.io/haskell-game-io/assets/eclipse.webp">
+  <meta property="og:url" content="https://m-simplifier.github.io/haskell-game-io/implementation-en.html">
+  <meta property="og:type" content="article">
+  <link rel="icon" href="assets/game-io.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="game-io.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to main content</a>
+  <header class="mast wrap">
+    <a class="identity" aria-label="Haskell Game IO" href="en.html">
+      <img src="assets/game-io.svg" width="56" height="44" alt="">
+      <span>Haskell Game IO</span>
+    </a>
+    <nav aria-label="Main">
+      <a href="implementation-en.html" aria-current="page">Inside</a>
+      <a href="en.html#start">Get started</a>
+      <a class="out" href="https://github.com/M-simplifier/haskell-game-io">GitHub</a>
+      <a class="language" href="implementation.html" lang="ja" hreflang="ja" title="日本語">日本語</a>
+    </nav>
+  </header>
+  <main id="main" tabindex="-1">
+    <section class="article-intro wrap" id="overview">
+      <div class="section-index label"><span>Haskell Game IO</span> / Engineering</div>
+      <h1>Inside a frame</h1>
+      <p>Eight seconds into the flight, golden rings appear through an opening above the sea. The GPU has drawn the whole sky behind them, including the part you can’t see.</p>
+    </section>
+
+    <figure class="plates wrap">
+      <div class="plate-image">
+        <img id="plate" src="assets/throat.webp" alt="Golden rings turning behind the opening above the sea." width="1600" height="900">
+      </div>
+      <figcaption>
+        <div class="label">Tidal Glass &nbsp; / &nbsp; 08.00 s</div>
+        <p>Compare the finished image with the layers rendered by the same camera.</p>
+        <div class="steps" aria-label="Render passes" role="group">
+          <a href="assets/strait.webp" data-plate="Strait" data-alt="A reflective sea. The wings have yet to be drawn."><span>01</span>Sea <i>Strait</i></a>
+          <a href="assets/orrery.webp" data-plate="Orrery" data-alt="Golden rings against a deep red sky."><span>02</span>Second sky <i>Orrery</i></a>
+          <a href="assets/crossing.webp" data-plate="Crossing" data-alt="The two worlds meet, with the flier and the luminous rim drawn over them."><span>03</span>Rim &amp; wings <i>Crossing</i></a>
+          <a href="assets/glow.webp" data-plate="Bloom" data-alt="A low-resolution image of the brightest areas."><span>04</span>Highlights <i>Bloom</i></a>
+          <a href="assets/throat.webp" data-plate="Final" data-alt="Golden rings turning behind the opening above the sea." aria-current="true"><span>05</span>Final image <i>Final</i></a>
+        </div>
+        <p class="fine">The intermediate images use a film curve for inspection.</p>
+      </figcaption>
+    </figure>
+
+    <div class="article wrap">
+      <nav class="summary" aria-label="Contents">
+        <ol>
+          <li><a href="#gpu">Compositing</a></li>
+          <li><a href="#shaders">Shaders</a></li>
+          <li><a href="#memory">Image lifetime</a></li>
+          <li><a href="#input">Simulation time</a></li>
+          <li><a href="#audio">Sound</a></li>
+          <li><a href="#ffi">Calling Windows</a></li>
+          <li><a href="#validation">Measurements</a></li>
+        </ol>
+        <a href="en.html#start">Get started <span aria-hidden="true">↗</span></a>
+      </nav>
+      <article>
+        <section id="gpu">
+          <h2>Which sky do you see?</h2>
+          <p>Choose Sea. Both the wings and the luminous rim disappear. Choose Second sky, and the golden rings fill the picture. The camera has stayed in exactly the same place.</p>
+          <p>The <code>Crossing</code> pass combines these two pictures. It reads the colour and depth of both the seascape (<code>Strait</code>) and the clockwork sky (<code>Orrery</code>).</p>
+          <pre class="sample" data-source="examples/tidal/Tidal.hs"><code>Layer Crossing RGBA16Float (scaled 1)
+  (compose optics view (flight character view shot) foreground
+    &lt;$&gt; colorOf Strait &lt;*&gt; depthOf Strait
+    &lt;*&gt; colorOf Orrery &lt;*&gt; depthOf Orrery)</code></pre>
+          <p>An object closer than the opening must stay visible. For a pixel inside the rim, the other world wins only if both surfaces are at or behind the opening. The shader writes the winning depth along with its colour. The next draw can then place the wings in front of, or behind, what is already there.</p>
+          <figure class="wipe">
+            <div class="comparison">
+              <img src="assets/crossing.webp" alt="Composite with both skies." width="1600" height="900" loading="lazy">
+              <img src="assets/depth.webp" class="depth" alt="Depth for the same view. Nearby wings are brighter than the distant sky." width="1600" height="900" loading="lazy">
+              <div class="wipe-line" aria-hidden="true"></div>
+              <input type="range" min="0" max="100" value="50" aria-label="Fraction of the image showing depth on the left" hidden>
+            </div>
+            <figcaption>Depth on the left, colour on the right. Nearer objects are brighter in the depth view.</figcaption>
+          </figure>
+          <p>The operators <code>&lt;$&gt;</code> and <code>&lt;*&gt;</code> build an applicative <code>Recipe</code>. The planner first interprets that recipe to collect image names. At execution time the same expression receives the actual textures. The dependencies live in one place, alongside the draw that uses them.</p>
+          <h3>Inspect the same frame</h3>
+          <p>After <a href="en.html#start">getting the source</a>, run this in PowerShell. Open <code>index.html</code> in the new <code>layers</code> folder to see each pass, its colour and depth outputs, and its draw count.</p>
+          <div class="shell">
+            <div class="shell-label"><span>PowerShell</span><button type="button" data-copy aria-live="polite" hidden>Copy</button></div>
+            <pre><code>cabal run gameio -- inspect --at 8 --views chase --size 1600x900 --out layers</code></pre>
+          </div>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/tidal/Tidal.hs">Tidal.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Graphics/Aperture.hs">Aperture.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Graphics/Graph.hs">Graph.hs</a></div>
+        </section>
+        <section id="shaders">
+          <h2>A moving edge</h2>
+          <p>Trace the rim with your finger. The distance to its centre changes as you go. One wave repeats three times per turn, the finest nineteen. All four waves drift at different speeds.</p>
+          <pre class="sample" data-source="examples/tidal/Tidal/Optics.hs"><code>radius :: S.Scalar l s -&gt; S.Scalar l s
+radius a =
+    0.97 + 0.111*sin (3*a+0.62*clock)
+         + 0.075*cos (5*a-0.89*clock)
+         + 0.033*sin (10*a+1.8*clock)
+         + 0.014*sin (19*a+1.47*clock)</code></pre>
+          <p>Here <code>a</code> is the angle around the opening and <code>clock</code> is the flight time. The vertex shader uses <code>radius</code> to position the rim. The fragment shader uses it to decide which pixels fall inside. Editing the function changes both outlines together.</p>
+          <p>An <code>S.Scalar l s</code> describes a GPU expression. The type parameter <code>s</code> tracks its shader stage. The function above works in either stage, but reading <code>FragmentCoordinates</code> in a vertex shader would fail to type-check. The library compiles the expressions to SPIR-V and hands them to Vulkan.</p>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/tidal/Tidal/Optics.hs">Optics.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Graphics/Surface.hs">Surface.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Graphics/Shader.hs">Shader.hs</a></div>
+        </section>
+        <section id="memory">
+          <h2>When can an image be reused?</h2>
+          <p>To reflect the golden rings, mirror the camera across the water and draw the rings from there. That image, <code>ReflectedOrrery</code>, feeds the reflected landscape, <code>Reflection</code>. Once the surface is drawn, no later pass needs that landscape.</p>
+          <p>Each bar runs from the pass that produces an image to the last one that reads it. While <code>Crossing</code> runs, it still needs the sea and the clockwork sky. Neither input can double as its destination.</p>
+          <figure class="lifetimes">
+            <table>
+              <thead><tr><th scope="col">Image</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th><th scope="col">5</th><th scope="col">6</th><th scope="col">7</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">ReflectedOrrery</th><td class="live"><span>●</span></td><td class="live"><span>●</span></td><td></td><td></td><td></td><td></td><td></td></tr>
+                <tr><th scope="row">Reflection</th><td></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td><td></td><td></td><td></td><td></td></tr>
+                <tr><th scope="row">Strait</th><td></td><td></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td><td></td><td></td></tr>
+                <tr><th scope="row">Orrery</th><td></td><td></td><td></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td><td></td><td></td></tr>
+                <tr><th scope="row">Crossing</th><td></td><td></td><td></td><td></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td></tr>
+                <tr><th scope="row">Bloom</th><td></td><td></td><td></td><td></td><td></td><td class="live"><span>●</span></td><td class="live"><span>●</span></td></tr>
+                <tr><th scope="row">Final</th><td></td><td></td><td></td><td></td><td></td><td></td><td class="live"><span>●</span></td></tr>
+              </tbody>
+            </table>
+            <figcaption>Columns follow the draw order. Each lifetime includes its first write and its final read.</figcaption>
+          </figure>
+          <p>A later image with matching dimensions and format may reuse that storage after its last read. Here the reflection is half size on each axis and the highlights one quarter. Even though their lifetimes do not overlap, their sizes preclude reuse.</p>
+          <p>This is a plan for one picture. Submitted work still needs evidence of GPU completion. A Haskell function can return or a garbage collector can run while the GPU is busy. Presentation has its own completion boundary as well.</p>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/renderer.md">Renderer benchmarks</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/native/GameIO/Graphics/Compositor.hs">Compositor.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/native/GameIO/Graphics/Vulkan/Lifetime.hs">Lifetime.hs</a></div>
+        </section>
+        <section id="input">
+          <h2>A change of camera leaves the flight alone</h2>
+          <p>At exactly ten seconds the flier reaches the divide. The chase camera is still on the sea side. A camera facing the flier from ahead is already in the other sky.</p>
+          <p>Flight advances in 120 steps per second. The recording preserves which step consumed each steering input. At 30 images per second you sample every fourth step. At 60 you take every second step. In both cases, ten seconds lands on step 1,200.</p>
+          <p>For an instant between steps, <code>GameIO.Replay</code> supplies the two neighbouring states and the fraction between them. The game’s <code>pose</code> function resolves the position and bank. Camera direction and zoom are applied to that pose.</p>
+          <h3>Inspect the flight without opening a window</h3>
+          <p>For a program or an AI agent, <code>trace</code> writes one JSON record per line. Request two views at the same time, then compare <code>position</code> and <code>camera</code> in the two <code>sample</code> records.</p>
+          <div class="shell">
+            <div class="shell-label"><span>PowerShell</span><button type="button" data-copy aria-live="polite" hidden>Copy</button></div>
+            <pre><code>cabal run -v0 gameio -- trace --at 10 --views chase,reverse</code></pre>
+          </div>
+          <p>In this ten-second sample both records show <code>tick</code> 1,200 and <code>soundFrame</code> 480,000. The <code>camera.lens</code> field reads <code>chase</code> in one record and <code>reverse</code> in the other.</p>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/GameIO/Replay.hs">Replay.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/tidal/Flight.hs">Flight.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/studio.md">Studio commands</a></div>
+        </section>
+        <section id="audio">
+          <h2>Scoring the crossing</h2>
+          <p>In the score, <i>Soundings</i>, listen for a five-note call over the water. Across the divide, the melody returns with the direction of its intervals reversed.</p>
+          <p>At 48 kHz, ten seconds corresponds to audio frame 480,000, counting from zero. Each frame holds a left and a right sample. The mixer can schedule commands in these units, keeping the starting position intact when a buffer is split.</p>
+          <p>When you actually hear the note also depends on device and player latency.</p>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/tidal/Tidal/Sound.hs">Sound.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/audio-validation.md">Audio checks</a></div>
+        </section>
+        <section id="ffi">
+          <h2>Where Haskell meets Windows</h2>
+          <p>The library is written in Haskell, including its shader compiler and audio mixer. It calls Win32 for windows, Vulkan for rendering and WASAPI for audio through Haskell’s FFI. A running application also relies on the GHC runtime, generated call stubs, the operating system and a graphics driver.</p>
+          <h3 id="space">One press of Space</h3>
+          <p>In the smaller <code>getting-started</code> example the game processes key changes in order. A press followed by a release between frames still registers. This line changes the square’s brightness and adds one tone to the number to play.</p>
+          <pre class="sample" data-source="examples/GettingStarted.hs"><code>| key == spaceKey =
+    (model {bright = not (bright model)}, tones + 1)</code></pre>
+          <h3 id="assets">Images and type</h3>
+          <p>Haskell code reads PNG, JPEG and BMP files, writes PNG captures and draws glyphs from TrueType and OpenType CFF 1 outlines. Text layout is limited for scripts that need complex shaping.</p>
+          <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/GettingStarted.hs">GettingStarted.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/design-contracts.md">Design contracts</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/image-compatibility.md">Image compatibility</a></div>
+        </section>
+        <section id="validation">
+          <h2 id="performance">Reading the timings</h2>
+          <p>We sampled the <code>chase</code> camera 60 times per second from 9.00 to 11.00 seconds, rendering 121 frames offscreen. The horizontal axis is flight time. The vertical axis is the GPU time for a single frame.</p>
+          <figure class="trace">
+            <div class="axis"><span>2 ms</span><span>GPU</span></div>
+            <div class="plot" data-start="9.00" data-fps="60">
+              <svg viewBox="0 0 120 2" role="img" aria-label="GPU time per frame, maximum 1.640 milliseconds." preserveAspectRatio="none">
+                <polyline points="0,1.500 1,1.452 2,1.493 3,1.465 4,1.487 5,1.478 6,1.457 7,1.525 8,1.457 9,1.522 10,1.461 11,1.530 12,1.463 13,1.530 14,1.463 15,1.544 16,1.456 17,1.524 18,1.463 19,1.532 20,1.464 21,1.523 22,1.462 23,1.510 24,1.483 25,1.514 26,1.613 27,1.490 28,1.602 29,1.484 30,1.581 31,1.473 32,1.543 33,1.485 34,1.554 35,1.479 36,1.561 37,1.473 38,1.534 39,1.489 40,1.557 41,1.480 42,1.531 43,1.486 44,1.547 45,1.481 46,1.537 47,1.640 48,1.494 49,1.621 50,1.492 51,1.624 52,1.490 53,1.606 54,1.486 55,1.604 56,1.474 57,1.568 58,1.461 59,1.543 60,1.468 61,1.534 62,1.453 63,1.538 64,1.457 65,1.537 66,1.464 67,1.544 68,1.461 69,1.537 70,1.458 71,1.531 72,1.458 73,1.536 74,1.453 75,1.531 76,1.446 77,1.542 78,1.450 79,1.520 80,1.436 81,1.527 82,1.437 83,1.534 84,1.438 85,1.513 86,1.430 87,1.515 88,1.430 89,1.468 90,1.434 91,1.484 92,1.430 93,1.491 94,1.431 95,1.504 96,1.423 97,1.499 98,1.430 99,1.522 100,1.425 101,1.168 102,1.076 103,1.218 104,1.098 105,1.079 106,1.157 107,1.079 108,1.210 109,1.096 110,1.198 111,1.091 112,1.079 113,1.124 114,1.085 115,1.164 116,1.090 117,1.172 118,1.123 119,1.086 120,1.170" transform="translate(0 2) scale(1 -1)" fill="none" stroke="currentColor" stroke-width="1.45" vector-effect="non-scaling-stroke"/>
+              </svg>
+              <input type="range" min="0" max="120" value="60" aria-label="Inspect a measured frame" hidden>
+            </div>
+            <div class="axis"><span>9.00 s</span><span>11.00 s</span></div>
+            <output class="reading" hidden></output>
+            <figcaption><a href="assets/tidal-glass.csv" download>Download all 121 samples <span>CSV ↓</span></a></figcaption>
+          </figure>
+          <dl class="summary-figures">
+            <div><dt>Mean</dt><dd>1.439 ms</dd></div>
+            <div><dt>95th percentile</dt><dd>1.602 ms</dd></div>
+            <div><dt>Maximum</dt><dd>1.640 ms</dd></div>
+          </dl>
+          <p>Windows x64, GeForce RTX 3050 6GB Laptop GPU. The Fine setting rendered at 1600 × 900 internally for 800 × 450 output. After rehearsal, each frame completed before the next one began. We converted the GPU timestamp intervals to milliseconds.</p>
+          <p>The <code>--fps</code> argument sets the interval between samples in the flight. At 60, each sample is 1/60 of a second farther along the route. These timings exclude display pacing and do not describe the delay between a key press and its visible result.</p>
+          <div class="shell">
+            <div class="shell-label"><span>PowerShell</span><button type="button" data-copy aria-live="polite" hidden>Copy</button></div>
+            <pre><code>cabal run gameio -- bench --at 9 --fps 60 --frames 121 --size 800x450 --sampling fine --lockstep --out timings</code></pre>
+          </div>
+          <a class="ink-link" href="en.html#start">Try it on your PC <span aria-hidden="true">→</span></a>
+        </section>
+      </article>
+    </div>
+  </main>
+  <footer class="end wrap">
+    <a class="identity" href="en.html">
+      <img src="assets/game-io.svg" width="56" height="44" alt="">
+      <span>Haskell Game IO</span>
+    </a>
+    <div class="foot-links">
+      <a href="https://github.com/M-simplifier/haskell-game-io/blob/main/LICENSE">MIT<span> License</span></a>
+      <a href="https://github.com/M-simplifier/haskell-game-io/blob/main/licenses/audio-codecs.txt">Credits</a>
+      <a href="#main">Top <span aria-hidden="true">↑</span></a>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,6 @@
+# Preserve each upstream license verbatim. Package.ps1 verifies its SHA-256.
+licenses/windows/**/*.txt -text -whitespace
+*.mp4 binary
+*.webm binary
+*.webp binary
+*.csv text eol=lf

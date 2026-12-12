@@ -1,0 +1,48 @@
+-- | Local animation, model-space joints, and linear blend skinning.
+-- An actor's world placement is a separate matrix supplied by the caller.
+module GameIO.Motion
+  ( Rotation
+  , RotationError(..)
+  , identityRotation
+  , quaternionRotation
+  , rotationQuaternion
+  , axisAngle
+  , rotationX
+  , rotationY
+  , rotationZ
+  , composeRotation
+  , interpolateRotation
+  , Transform(..)
+  , identityTransform
+  , interpolateTransform
+  , transformMatrix
+  , Joint(..)
+  , JointSpec(..)
+  , Rig
+  , MotionError(..)
+  , makeRig
+  , jointCount
+  , Pose
+  , bindPose
+  , makePose
+  , poseWith
+  , jointLocal
+  , interpolatePose
+  , JointMatrices
+  , modelMatrices
+  , jointMatrix
+  , Influence(..)
+  , SkinMesh
+  , SkinError(..)
+  , bindMesh
+  , skinInfluences
+  , SkinPalette
+  , skinPalette
+  , paletteRows
+  , jointSkinMatrix
+  , skinMesh
+  ) where
+
+import GameIO.Motion.Rig
+import GameIO.Motion.Skin
+import GameIO.Motion.Transform

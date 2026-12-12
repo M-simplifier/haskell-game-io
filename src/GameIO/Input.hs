@@ -5,6 +5,7 @@ module GameIO.Input
   , TimelineError (..)
   , acceptEvents
   , takeThrough
+  , discardPointerMotion
   , InputState
   , initialInput
   , keyHeld
@@ -59,6 +60,16 @@ takeThrough boundary (InputTimeline latest closed pending)
   | otherwise =
       let (ready, waiting) = Seq.spanl ((<= boundary) . windowEventTimeNSec) pending
       in Right (toList ready, InputTimeline latest (Just boundary) waiting)
+
+-- | Retire pending relative motion when a pointer gesture ends. The timeline
+-- still remembers which events and tick boundaries it has already accepted.
+discardPointerMotion :: InputTimeline -> InputTimeline
+discardPointerMotion (InputTimeline latest closed pending) =
+  InputTimeline latest closed (Seq.filter keep pending)
+  where
+    keep event = case windowEvent event of
+      WindowPointerDelta _ _ -> False
+      _ -> True
 
 data PhysicalKey = PhysicalKey !Word32 !Bool | LogicalKey !Word32
   deriving (Eq, Ord, Show)
@@ -120,9 +131,10 @@ reduceInput state events =
   let (end, changes) = Foldable.foldl' observe (state, []) events
   in (end, reverse changes)
   where
-    observe (current, collected) event =
+    observe (!current, !collected) event =
       let (next, changes) = reduce current (windowEvent event)
-      in (next, Foldable.foldl' (\acc change -> (eventStamp event, change) : acc) collected changes)
+          !updated = Foldable.foldl' (\acc change -> (eventStamp event, change) : acc) collected changes
+      in next `seq` (next, updated)
 
 reduce :: InputState -> WindowEvent -> (InputState, [InputChange])
 reduce state event = case event of
@@ -147,7 +159,7 @@ reduce state event = case event of
   WindowCompositionEnded -> keep InputCompositionEnded
   WindowPointerMoved x y -> (state {lastPointer = Just (x, y)}, [InputPointer x y])
   WindowPointerDelta x y -> keep (InputDelta x y)
-  WindowPointerWheel x y dx dy -> (state {lastPointer = Just (x, y)}, [InputWheel x y dx dy])
+  WindowPointerWheel dx dy x y -> (state {lastPointer = Just (x, y)}, [InputWheel dx dy x y])
   WindowPointerButton button down x y ->
     let held = (if down then Set.insert else Set.delete) button (pressedButtons state)
     in (state {pressedButtons = held, lastPointer = Just (x, y)}, [InputButton button down x y])

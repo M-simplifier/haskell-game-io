@@ -3,229 +3,218 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="GCのある純粋関数型言語Haskellで、グラフィックも音声も自作できるのか？ Win32・Vulkan・WASAPIを直接扱うHaskell Game IOの仕組みと実測を紹介します。">
-  <meta name="theme-color" content="#11251f">
-  <title>Haskell Game IO — GCのあるHaskellで、なぜここまで？</title>
+  <title>Haskell Game IO — Haskell でゲームを描く</title>
+  <meta name="description" content="Windows 向けのゲーム開発ライブラリ。Haskell と Vulkan で描いた Tidal Glass の飛行を4つの視点から見られます。">
+  <meta name="theme-color" content="#f6f5ef">
+  <link rel="canonical" href="https://m-simplifier.github.io/haskell-game-io/">
+  <link rel="alternate" hreflang="ja" href="https://m-simplifier.github.io/haskell-game-io/">
+  <link rel="alternate" hreflang="en" href="https://m-simplifier.github.io/haskell-game-io/en.html">
+  <meta property="og:title" content="Haskell Game IO — Haskell でゲームを描く">
+  <meta property="og:description" content="Windows 向けのゲーム開発ライブラリ。Haskell と Vulkan で描いた Tidal Glass の飛行を4つの視点から見られます。">
+  <meta property="og:image" content="https://m-simplifier.github.io/haskell-game-io/assets/eclipse.webp">
+  <meta property="og:url" content="https://m-simplifier.github.io/haskell-game-io/">
+  <meta property="og:type" content="website">
   <link rel="icon" href="assets/game-io.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
+  <script defer src="game-io.js"></script>
 </head>
 <body>
-  <a class="skip-link" href="#main">本文へ移動</a>
-  <header class="masthead">
-    <div class="wrap header-inner">
-      <a class="wordmark" href="./" aria-current="page">
-        <img src="assets/game-io.svg" alt="" width="32" height="32">
-        <span>Haskell Game IO</span>
-      </a>
-      <nav class="site-nav" aria-label="サイト内">
-        <a href="#question">なぜ可能？</a>
-        <a href="#how">その仕組み</a>
-        <a href="#projects">動作例</a>
-        <a href="#start">試してみる</a>
-        <a href="implementation.html">技術解説</a>
-        <a href="https://github.com/M-simplifier/haskell-game-io">GitHub</a>
-      </nav>
-    </div>
+  <a class="skip" href="#main">本文へ進む</a>
+  <header class="mast wrap">
+    <a class="identity" aria-label="Haskell Game IO" href="./">
+      <img src="assets/game-io.svg" width="56" height="44" alt="">
+      <span>Windows x64 &nbsp; / &nbsp; Vulkan 1.3</span>
+    </a>
+    <nav aria-label="メインメニュー">
+      <a href="implementation.html">技術解説</a>
+      <a href="#start">試してみる</a>
+      <a class="out" href="https://github.com/M-simplifier/haskell-game-io">GitHub</a>
+      <a class="language" href="en.html" lang="en" hreflang="en" title="English">EN</a>
+    </nav>
   </header>
-
   <main id="main" tabindex="-1">
-    <section class="hero story-hero" aria-labelledby="hero-title">
-      <div class="wrap hero-content">
-        <div class="hero-heading">
-          <p class="eyebrow">PURE FUNCTIONAL × NATIVE GAME IO</p>
-          <p class="hero-overline">Haskellで、ゲームの土台から。</p>
-          <h1 id="hero-title"><span class="hero-headline-line"><span>描画も、</span><span>音も、</span><span>入力も。</span></span><em class="hero-headline-line"><span>Haskellで、</span><span>ここまで。</span></em></h1>
-          <p class="hero-question">GCのある純粋関数型言語で、なぜ本当に動いてしまうのか？</p>
-        </div>
-        <div class="hero-aside">
-          <p>Vulkanで3Dを描き、WASAPIで音を鳴らし、Win32で入力を受け取る。シェーダーの生成も、画像や音声のデコードも、ゲームを支えるコードはHaskellで実装しています。</p>
-          <p class="hero-detail">raylib・SDLなどのゲーム基盤や、手書きのC/C++/Rust製中継コードは使いません。代わりに、HaskellからWindowsとGPUのネイティブAPIを直接呼び出します。</p>
-          <div class="actions">
-            <a class="action" href="#question">どうやって実現した？</a>
-            <a class="action action-secondary" href="implementation.html">仕組みを読む</a>
+    <div class="intro wrap">
+      <h1><img src="assets/wordmark.svg" alt="Haskell Game IO" width="994" height="104"></h1>
+      <p>描画も音も Haskell で書ける、Windows 向けゲーム開発ライブラリ。</p>
+    </div>
+    <figure class="feature wrap" id="projects">
+      <div id="screen">
+        <div class="projector" data-projector>
+          <div class="display">
+            <div class="picture">
+              <img src="assets/poster.webp" class="mosaic" alt="海の上を滑空する翼のある姿。4台のカメラが同じ飛行を追います。" width="1920" height="1080" fetchpriority="high">
+              <canvas width="960" height="540" hidden aria-hidden="true"></canvas>
+            </div>
+            <button type="button" class="screen-toggle" data-play hidden aria-label="再生">
+              <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2 23 12 5 22Z"/></svg>
+            </button>
+            <span class="view-tag" data-view>01 &nbsp; CHASE</span>
           </div>
+          <div class="angles" role="group" aria-label="視点を切り替える" hidden>
+            <button type="button" data-camera="reverse">
+              <span class="picture">
+                <img src="assets/poster.webp" class="mosaic east" alt="" width="1920" height="1080">
+                <canvas width="320" height="180" hidden aria-hidden="true"></canvas>
+              </span>
+              <span class="view-tag">02 &nbsp; REVERSE</span>
+            </button>
+            <button type="button" data-camera="side">
+              <span class="picture">
+                <img src="assets/poster.webp" class="mosaic south" alt="" width="1920" height="1080">
+                <canvas width="320" height="180" hidden aria-hidden="true"></canvas>
+              </span>
+              <span class="view-tag">03 &nbsp; SIDE</span>
+            </button>
+            <button type="button" data-camera="orbit">
+              <span class="picture">
+                <img src="assets/poster.webp" class="mosaic south east" alt="" width="1920" height="1080">
+                <canvas width="320" height="180" hidden aria-hidden="true"></canvas>
+              </span>
+              <span class="view-tag">04 &nbsp; ORBIT</span>
+            </button>
+          </div>
+          <div class="transport" hidden>
+            <button type="button" data-play class="toggle" aria-label="再生">
+              <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+                <path class="run" d="M5 2 23 12 5 22Z"/>
+                <path class="pause" d="M4 2h6v20H4zm10 0h6v20h-6z"/>
+              </svg>
+            </button>
+            <span class="timer" data-time>00.00</span>
+            <div class="track">
+              <input type="range" min="0" max="479" step="1" value="0" aria-label="映像の再生位置">
+            </div>
+            <span class="duration">20.00</span>
+            <button type="button" class="sound" aria-label="音を出す">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M2 9h4l6-5v16l-6-5H2z"/>
+                <path class="sound-off" d="m16 9 6 6m0-6-6 6"/>
+                <path class="sound-on" d="M15 7q5 5 0 10m3-13q8 8 0 16"/>
+              </svg>
+            </button>
+            <button type="button" class="expand" aria-label="拡大する">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path class="open" d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/>
+                <path class="close" d="m4 4 16 16M4 20 20 4"/>
+              </svg>
+            </button>
+          </div>
+          <p class="status" role="status" hidden></p>
         </div>
       </div>
-      <figure class="wrap hero-media story-image">
-        <a class="image-link" href="assets/stillroom-rail-journey.png" aria-label="Stillroomの車窓を原寸表示">
-          <img src="assets/stillroom-rail-journey.png" alt="Haskell Game IOで描画したStillroomの車窓。木枠の車内から草地と線路を望む" width="1600" height="900" fetchpriority="high">
-        </a>
-        <figcaption class="image-caption"><span>REAL GAME / Stillroom v0.13.0 — Haskell Game IOによる実描画</span><span>画像を選ぶと原寸表示</span></figcaption>
+      <dialog aria-label="Tidal Glass"></dialog>
+      <video muted playsinline preload="none" aria-hidden="true">
+        <source src="assets/tidal-glass.webm" type='video/webm; codecs="vp9, opus"'>
+      </video>
+      <figcaption>
+        <div class="slate">
+          <h2 lang="en">Tidal Glass</h2>
+          <p class="label">Vulkan <span>·</span> 実機録画 <span>·</span> 音楽 &nbsp; Soundings</p>
+        </div>
+        <p class="instructions" hidden>小さな画面を選ぶと、同じ瞬間を別の角度から見られます。</p>
+        <noscript><p>4つの視点を並べた20秒の録画です。 <a href="assets/tidal-glass.webm">映像を見る</a></p></noscript>
+        <a class="render-link" href="#capture" hidden>この一枚を撮る <span aria-hidden="true">↓</span></a>
+      </figcaption>
+    </figure>
+
+    <section class="scene wrap" id="question">
+      <div class="section-index label"><span>01</span> 飛行を記録する</div>
+      <div class="scene-copy">
+        <h2>15秒で止めて、<br>振り返る。</h2>
+        <p>海の上を滑空し、光の裂け目を抜ける。カメラが振り返ると、金色の輪の向こうを、さっき出会った生き物が泳いでいきます。</p>
+        <p>飛ぶ位置は毎秒120回更新します。いつ、どこから撮るかは、あとから選べます。このページでは、4台のカメラで毎秒24枚ずつ撮った映像を1本にまとめました。</p>
+        <button class="ink-link jump" data-jump="360" hidden>15秒の地点を見る <span aria-hidden="true">↖</span></button>
+      </div>
+      <figure class="frame">
+        <a href="assets/return.webp"><img src="assets/return.webp" width="1920" height="1080" alt="飛んできた道を振り返ったところ。境界の奥に海が見えます。" loading="lazy"></a>
+        <figcaption class="label">Tidal Glass <span> / </span> 15.00 s</figcaption>
       </figure>
-      <div class="wrap hero-footline">
-        <span>Windows x64</span><span>Vulkan 1.3</span><span>GHC 9.6 / 9.14</span><span>MIT / v0.1.0.0</span>
+    </section>
+
+    <section class="command wrap" id="capture">
+      <h3>選んだ一枚を PC で撮る</h3>
+      <div class="shell">
+        <div class="shell-label"><span>PowerShell <span aria-hidden="true">/</span> <a href="#start">準備する</a></span><button type="button" data-copy aria-live="polite" hidden>コピー</button></div>
+        <pre><code data-capture>cabal run gameio -- capture --at 0 --views chase --size 960x540 --out shot-chase-0</code></pre>
+        <p>このコマンドは選んだ時刻とカメラで PNG を1枚保存します。実行のたびに新しい出力先を指定してください。</p>
       </div>
     </section>
 
-    <section id="question" class="section section-question" aria-labelledby="question-title">
-      <div class="wrap">
-        <p class="eyebrow">01 / THE IMPOSSIBLE QUESTION</p>
-        <div class="question-intro">
-          <h2 id="question-title">「待って。<br>Haskellって、<br><span>GCがあるよね？」</span></h2>
-          <div>
-            <p class="lede">そう。だからこそ、このライブラリは少し奇妙に見えます。</p>
-            <p>純粋関数型言語で、ポインタを操作できるのか。GCが走ってもGPUメモリは壊れないのか。音声を途切れずに届けられるのか。</p>
-            <p>この3つの疑問を解くと、「Haskellでは無理そう」が「なるほど、こうすればいいのか」に変わります。</p>
-          </div>
+    <div class="night">
+      <section class="story wrap" id="how">
+        <div class="section-index label"><span>02</span> 絵を組み立てる</div>
+        <div class="essay">
+          <h2>海の向こうに、<br>もうひとつの空を。</h2>
+          <p>海と金色の空を別々に描きます。2枚の色と奥行きを使うと Haskell の式に書けば、ライブラリが描く順番を決め、Vulkan に仕事を渡します。</p>
+          <a class="ink-link" href="implementation.html">一枚の絵ができるまで <span aria-hidden="true">→</span></a>
         </div>
-        <div class="question-grid">
-          <article>
-            <span class="question-number">Q1 / NATIVE API</span>
-            <h3>Cの中継コードなしで、どうやって画面を出す？</h3>
-            <p>答えは、Cで書くことと、C ABIで呼ぶことを区別すること。</p>
-          </article>
-          <article>
-            <span class="question-number">Q2 / MEMORY</span>
-            <h3>GCがあるのに、どうやってメモリを管理する？</h3>
-            <p>答えは、GCが管理する領域と、明示的に管理する領域を分けること。</p>
-          </article>
-          <article>
-            <span class="question-number">Q3 / DEADLINES</span>
-            <h3>GCで止まったら、音声も途切れるのでは？</h3>
-            <p>答えの一つは、音声に独立したプロセスと時計を与えること。</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section id="features" class="section section-architecture" aria-labelledby="features-title">
-      <div class="wrap">
-        <div class="section-heading">
-          <div>
-            <p class="eyebrow">02 / THE CENTRAL IDEA</p>
-            <h2 id="features-title">Haskellを捨てずに、<br>低水準の世界へ降りる。</h2>
-          </div>
-          <p>純粋な記述と、実際の資源操作を分ける。境界を越えるところだけをHaskellの<code>IO</code>とFFIで扱う。これが全体を貫く設計です。</p>
-        </div>
-        <div class="architecture-map" aria-label="Haskellの純粋な記述からWindowsやGPUへ到達する構成">
-          <div class="architecture-level">
-            <span class="architecture-tag">01 / DESCRIBE</span>
-            <div><strong>Pure Haskell</strong><p>ゲームの状態更新・シェーダー式・入力イベント・描画計画</p></div>
-            <span class="architecture-note">何をするか</span>
-          </div>
-          <span class="architecture-arrow" aria-hidden="true">↓</span>
-          <div class="architecture-level architecture-execute">
-            <span class="architecture-tag">02 / EXECUTE</span>
-            <div><strong>Haskell IO + FFI</strong><p>ポインタ・バッファ・OSスレッド・資源の寿命・GPU同期</p></div>
-            <span class="architecture-note">どう実行するか</span>
-          </div>
-          <span class="architecture-arrow" aria-hidden="true">↓</span>
-          <div class="architecture-native">
-            <div><strong>Win32</strong><span>ウィンドウと入力</span></div>
-            <div><strong>Vulkan</strong><span>GPU描画</span></div>
-            <div><strong>WASAPI</strong><span>音声出力</span></div>
-          </div>
-          <p class="architecture-footnote">ここから先はWindows・Vulkanローダー・ドライバーの実装。Haskell Game IOは、手書きのCラッパーを挟まずGHC生成のFFIスタブとRTSを通じて接続します。</p>
-        </div>
-      </div>
-    </section>
-
-    <section id="how" class="section section-how wrap" aria-labelledby="how-title">
-      <p class="eyebrow">03 / HOW IT WORKS</p>
-      <h2 id="how-title">「どうやって？」への、4つの答え。</h2>
-      <p class="lede">魔法のような最適化が一つあるわけではありません。それぞれの難問に、Haskellで直接答えを実装しています。</p>
-      <div class="answer-grid">
-        <article class="answer-card">
-          <div class="answer-index"><span>01</span><span>DIRECT FFI</span></div>
-          <h3>Cを書かずに、OSを直接呼ぶ。</h3>
-          <p>Windows関数を<code>foreign import</code>で宣言する。VulkanはDLLから関数アドレスを取り、WASAPIはCOMの関数表から呼ぶ。Cの中継実装は要りません。</p>
-          <pre tabindex="0" aria-label="実装にあるWin32 FFI宣言"><code>foreign import ccall safe "ShowWindow" showWindow
-  :: Handle -> Int32 -> IO WinBool</code></pre>
-          <a href="implementation.html#ffi">FFIとABIの仕組みを詳しく</a>
-        </article>
-        <article class="answer-card">
-          <div class="answer-index"><span>02</span><span>MEMORY &amp; GC</span></div>
-          <h3>GCに、全部は任せない。</h3>
-          <p>Haskellの値はGCで扱い、PCMは移動しないpinnedメモリへ。GPUバッファはVulkanで明示的に確保し、GPUの処理完了を確認して解放します。</p>
-          <div class="answer-pill-row"><span>GC heap</span><span>Pinned PCM</span><span>GPU memory</span></div>
-          <a href="implementation.html#memory">3つのメモリの違いを詳しく</a>
-        </article>
-        <article class="answer-card">
-          <div class="answer-index"><span>03</span><span>AUDIO ISOLATION</span></div>
-          <h3>音声を、ゲームのGCから離す。</h3>
-          <p>別のGHCプロセスにWASAPIの出力とミキサーを持たせ、ゲーム側とはパイプで通信。ゲーム本体のGCが、音声側の実行を直接停止させない構成です。</p>
-          <div class="answer-pill-row"><span>Game RTS</span><span aria-hidden="true">↔</span><span>Audio RTS</span></div>
-          <a href="implementation.html#audio">音声プロセスとサンプル時計を詳しく</a>
-        </article>
-        <article class="answer-card">
-          <div class="answer-index"><span>04</span><span>TYPED SHADERS</span></div>
-          <h3>GPUの計算も、Haskellの式から。</h3>
-          <p>GADTで頂点・フラグメント段階と値の形を区別し、Haskellの式をSPIR-Vへ変換。CPUでも式を評価し、GPUの実際の画素と比較できます。</p>
-          <pre tabindex="0" aria-label="型付きシェーダー式"><code>data Expr local (stage :: ShaderStage) value</code></pre>
-          <a href="implementation.html#shaders">型付きシェーダーを詳しく</a>
-        </article>
-      </div>
-    </section>
-
-    <section id="projects" class="section section-projects" aria-labelledby="projects-title">
-      <div class="wrap">
-        <div class="section-heading">
-          <div>
-            <p class="eyebrow">04 / NOT JUST A DEMO</p>
-            <h2 id="projects-title">実際の3作品で、動かした。</h2>
-          </div>
-          <p>最小サンプルだけの成果ではありません。既存のゲームのWindowsネイティブ経路を移植し、描画・音声・入力・保存動作を確認しています。</p>
-        </div>
-        <figure class="scene showcase-image">
-          <a class="image-link" href="assets/afterlight-hud.png" aria-label="Afterlightの庭とHUDを原寸表示">
-            <img src="assets/afterlight-hud.png" alt="Haskell Game IOによるAfterlightの庭。石の門と日本語HUDを描画している" width="1600" height="900" loading="lazy">
-          </a>
-          <figcaption class="image-caption"><span>Afterlight / 移植版が描画した庭と日本語HUD</span><span>画像を選ぶと原寸表示</span></figcaption>
+        <figure class="frame">
+          <a href="assets/eclipse.webp"><img src="assets/eclipse.webp" width="1920" height="1080" alt="裂け目を抜けた先。青い翼の飛び手の正面に、黒い太陽が浮かんでいます。" loading="lazy"></a>
         </figure>
-        <div class="feature-grid project-grid">
-          <article><span class="project-number">01 / LANDSCAPES</span><h3><a href="https://github.com/M-simplifier/stillroom/releases/tag/v0.13.0">Stillroom v0.13.0</a></h3><p>11の景色、音楽、旅の保存・再開。車窓のJourneyを含む通常の操作を移植版で確認。</p></article>
-          <article><span class="project-number">02 / GARDEN</span><h3><a href="https://github.com/M-simplifier/fp-game-alpha/tree/775f4eb0437a3cc426aee0e5888a38e9432fae35/references/afterlight">Afterlight — 余光の庭</a></h3><p>60Hzの進行と日本語HUD。移動、視点操作、保存と終了までWindowsで確認。</p></article>
-          <article><span class="project-number">03 / SIMULATION</span><h3><a href="https://github.com/M-simplifier/fp-game-alpha/tree/775f4eb0437a3cc426aee0e5888a38e9432fae35/references/red-dune">Red Dune</a></h3><p>20Hzの進行、フォーカス喪失時の停止。既存の保存データを読み、再保存できることを確認。</p></article>
+        <div class="aside-list" id="features">
+          <a href="implementation.html#input"><span>Replay</span>入力を記録して、飛行を再現する</a>
+          <a href="implementation.html#memory"><span>Compositor</span>画像をいつ再利用できるか決める</a>
+          <a href="implementation.html#shaders"><span>Shader</span>Haskell の式を GPU で計算する</a>
+          <a href="implementation.html#audio"><span>Audio</span>音が鳴り始めるサンプルを決める</a>
         </div>
+      </section>
+    </div>
+
+    <section class="benchmark wrap" id="evidence">
+      <div class="section-index label"><span>03</span> 測定</div>
+      <div class="measurement">
+        <h2>境界を越えるときの描画時間</h2>
+        <div class="result"><span>1.602</span> ms <small>GPU &nbsp; / &nbsp; p95</small></div>
+        <p>9.00秒から11.00秒までの121枚を、GeForce RTX 3050 6GB Laptop GPU で計測しました。95% のフレームで、GPU の処理時間はこの値以下でした。</p>
+        <p>出力は 800 × 450、内部の描画は 1600 × 900（Fine）。画面には表示せず、プレイ中のフレームレートや入力遅延は測っていません。</p>
+        <a class="ink-link" href="implementation.html#validation">全フレームの実測値と条件 <span aria-hidden="true">→</span></a>
       </div>
     </section>
 
-    <section id="evidence" class="section section-evidence wrap" aria-labelledby="evidence-title">
-      <p class="eyebrow">05 / WHAT WAS MEASURED</p>
-      <h2 id="evidence-title">「動く」だけでなく、計っている。</h2>
-      <div class="evidence-grid">
-        <div class="evidence-metric"><span>Afterlight / 1600×900 Full</span><strong>14.58–15.49<small> ms</small></strong><p>フレーム間隔のp95。101フレーム×3回、RTX 3050 Laptop GPU上で測定。</p></div>
-        <div class="evidence-metric"><span>Isolated Audio / GC stress</span><strong>0<small> discontinuities</small></strong><p>ゲーム側で100回のmajor GC。別プロセスの音声側で10ms区間400個を連続取得。</p></div>
-        <div class="evidence-metric"><span>Source Release / GHC 9.14.1</span><strong>3<small> suites passed</small></strong><p>純粋な性質、ミキサー、GPU資源寿命のテストを配布ソースから実行。</p></div>
-      </div>
-      <p class="fine-print">いずれも特定の条件での観測です。C製エンジンとの性能同等性や、全デバイスでのハードリアルタイム性を証明する数字ではありません。<a href="implementation.html#validation">測定方法と限界を確認する</a> / <a href="assets/afterlight-frames.csv" download>フレームの実測CSV</a></p>
-    </section>
-
-    <section id="start" class="section section-start" aria-labelledby="start-title">
-      <div class="wrap">
-        <p class="eyebrow">06 / TRY IT YOURSELF</p>
-        <div class="section-heading">
-          <div><h2 id="start-title">今度は、あなたのPCで。</h2><p>窓を開き、Spaceで色を変え、Haskellが生成した短い音を鳴らす。最小の入口を用意しました。</p></div>
-          <p>Windows x64、GHCとCabal、対応するVulkan 1.3のローダー・ドライバーが必要です。</p>
+    <section class="setup wrap" id="start">
+      <div class="section-index label"><span>04</span> 試してみる</div>
+      <div class="get">
+        <h2>自分で飛ぶ。</h2>
+        <p>Windows x64 なら、<a href="https://github.com/M-simplifier/haskell-game-io/releases">リリース一覧</a>から <code>Tidal-Glass-Studio</code> の ZIP をダウンロードし、展開して <code>gameio.exe</code> を開いてください。映像だけを楽しめる、音楽付きの MP4 もあります。</p>
+        <div class="downloads">
+          <a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.2.0.0/Tidal-Glass-Studio-0.2.0.0-Windows-x64.zip">Windows x64 <span>ZIP ↓</span></a>
+          <a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.2.0.0/Tidal-Glass-1080p.mp4">映像を保存 <span>MP4 ↓</span></a>
         </div>
-        <pre tabindex="0" aria-label="PowerShellでのビルドと実行"><code>git clone --branch v0.1.0.0 https://github.com/M-simplifier/haskell-game-io.git
+        <figure class="frame live-studio">
+          <a href="assets/studio.webp"><img src="assets/studio.webp" width="1280" height="720" alt="Windows 版で視点を動かしたところ。カメラと時刻を選ぶ操作パネルが画面下に並びます。" loading="lazy"></a>
+          <figcaption class="label">Tidal Glass <span> / </span> Windows 版の操作画面</figcaption>
+        </figure>
+        <p>矢印キーか WASD で飛び、マウスで視点を変えます。Space キーで一時停止し、P キーで写真と操作の記録を保存します。終了は Esc キーです。音を出さずに始めるには、展開先で PowerShell を開き、<code>.\gameio.exe play --mute</code> を実行してください。</p>
+        <h3>Haskell で開発するには</h3>
+        <p>Windows x64 の PC に Git、GHC、Cabal を用意し、PowerShell で実行してください。</p>
+        <div class="shell">
+          <div class="shell-label"><span>PowerShell</span><button type="button" data-copy aria-live="polite" hidden>コピー</button></div>
+          <pre><code>git clone https://github.com/M-simplifier/haskell-game-io.git
 cd haskell-game-io
-cabal build all
-cabal test portable-laws audio-mixer graphics-lifetime
-cabal run getting-started</code></pre>
-        <p class="source-links"><a href="https://github.com/M-simplifier/haskell-game-io/blob/v0.1.0.0/examples/GettingStarted.hs">サンプルのHaskellコード</a> <a href="https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.1.0.0">ソース配布</a> <a href="implementation.html#space">Space一回の処理を追う</a></p>
-      </div>
-    </section>
-
-    <section class="section section-honesty wrap" aria-labelledby="honesty-title">
-      <p class="eyebrow">07 / THE HONEST BOUNDARY</p>
-      <h2 id="honesty-title">Haskell「だけ」の、正確な意味。</h2>
-      <p class="lede">アプリケーション、描画、シェーダー生成、音声処理などをHaskellで書いています。ただし、OSやGPUドライバーまでHaskell製になったわけではありません。</p>
-      <div class="boundary-grid">
-        <div><strong>使っていないもの</strong><p>手書きのC/C++/Rust製シム、raylib・SDL・GLFWなどのゲーム用ネイティブラッパー。</p></div>
-        <div><strong>使っているもの</strong><p>GHCのRTSと生成FFIスタブ、Win32・Vulkan・WASAPIのABI、WindowsとGPUドライバー。</p></div>
-      </div>
-      <p>対象は現時点でWindows x64とVulkan 1.3です。一般的な複雑な文字組みや任意のHaskell関数のGPU実行は対象外。音声コーデックの一部は公開アルゴリズムや先行実装を参照し、出典を保持しています。</p>
-      <div class="closing-cta">
-        <div><span class="eyebrow">GO DEEPER</span><h3>では、実際のHaskellコードはどうなっている？</h3></div>
-        <div class="actions"><a class="action" href="implementation.html">技術解説へ進む</a><a class="action action-secondary" href="https://github.com/M-simplifier/haskell-game-io">ソースを見る</a></div>
+cabal run gameio -- play</code></pre>
+        </div>
+        <p>小さな例から始めたいときは、最後の行を <code>cabal run getting-started</code> に変えてください。ウィンドウで Space キーを押すと四角の色が変わり、短い音が鳴ります。</p>
+        <details>
+          <summary>Vulkan の動作要件</summary>
+          <p>Vulkan 1.3 のローダーとドライバー、動的レンダリング、描画と表示ができるキュー、D32 深度が必要です。さらに surface と swapchain の両方について、maintenance1 拡張の KHR 版または EXT 版を組で使います。</p>
+        </details>
+        <div class="sources">
+          <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/studio.md">操作とコマンド</a>
+          <a class="out" href="https://github.com/M-simplifier/haskell-game-io/tree/main/examples/tidal">飛行デモのソース</a>
+          <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/GettingStarted.hs">GettingStarted.hs</a>
+        </div>
       </div>
     </section>
   </main>
-  <footer class="site-footer">
-    <div class="wrap footer-inner">
-      <span>Haskell Game IO <span aria-hidden="true">·</span> v0.1.0.0</span>
-      <span><a href="implementation.html">技術解説</a> <span aria-hidden="true">/</span> <a href="https://github.com/M-simplifier/haskell-game-io/blob/v0.1.0.0/LICENSE">MITライセンス</a> <span aria-hidden="true">/</span> <a href="https://github.com/M-simplifier/haskell-game-io">GitHub</a></span>
+  <footer class="end wrap">
+    <a class="identity" href="./">
+      <img src="assets/game-io.svg" width="56" height="44" alt="">
+      <span>Haskell Game IO</span>
+    </a>
+    <div class="foot-links">
+      <a href="https://github.com/M-simplifier/haskell-game-io/blob/main/LICENSE">MIT<span> License</span></a>
+      <a href="https://github.com/M-simplifier/haskell-game-io/blob/main/licenses/audio-codecs.txt">ライセンス表記</a>
+      <a href="#main">ページ上部へ <span aria-hidden="true">↑</span></a>
     </div>
   </footer>
 </body>

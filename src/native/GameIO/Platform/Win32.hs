@@ -5,19 +5,25 @@ module GameIO.Platform.Win32
   , WindowConfig(..)
   , WindowEvent(..)
   , TimedWindowEvent(..)
+  , ObservedWindowEvent
   , KeyMessage(..)
   , PointerButton(..)
   , PlatformError(..)
   , withWindow
   , withWindowVisibility
+  , withDeferredWindow
+  , showWindow
   , windowFramebufferSize
   , pollWindowEvents
   , pollWindowEventsStamped
+  , pollWindowEventsObserved
   , resizeWindow
   , setWindowMinimumSize
   , setPointerCapture
   , windowPointerCaptured
   , setPointerVisible
+  , setRelativePointerMode
+  , windowRelativePointerMode
   , windowHandles
   , assertWindowThread
   , withWindowRenderer
@@ -25,16 +31,18 @@ module GameIO.Platform.Win32
   ) where
 
 import Control.Concurrent (runInBoundThread)
+import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, withMVar)
 import Control.Exception
   ( Exception, SomeException, bracket, catch, finally, mask, mask_
   , onException, throwIO
   )
 import Control.Monad (unless, void, when)
 import Data.Char (ord)
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Foreign hiding (void)
 import GameIO.Input.Event
 import GHC.Clock (getMonotonicTimeNSec)
+import System.IO.Unsafe (unsafePerformIO)
 
 type Handle = Ptr ()
 type WinBool = Int32
@@ -59,10 +67,44 @@ data PlatformError
 
 instance Exception PlatformError
 
+data QueueClock = QueueClock !Word32 !Word64 !Word64
+data PostedMessage = PostedMessage !Handle !Word32 !WordPtr !IntPtr !QueueClock
+
+data MessagePump = MessagePump
+  { postedMessage :: !(IORef (Maybe PostedMessage))
+  , pumpWindows :: !(IORef [(Handle, Inbox)])
+  }
+
+-- Only opening and closing a window use the registry lock. Dispatch, including
+-- reentrant callbacks and pumps shared by nested window scopes, is thread-local.
+{-# NOINLINE threadPumps #-}
+threadPumps :: MVar [(Word32, (Int, MessagePump))]
+threadPumps = unsafePerformIO (newMVar [])
+
+withThreadPump :: Word32 -> (MessagePump -> IO a) -> IO a
+withThreadPump thread = bracket acquire (const release)
+  where
+    acquire = modifyMVar threadPumps $ \pumps -> case lookup thread pumps of
+      Just (count, pump) -> pure (entry (count + 1) pump : others pumps, pump)
+      Nothing -> do
+        pump <- MessagePump <$> newIORef Nothing <*> newIORef []
+        pure (entry 1 pump : pumps, pump)
+    release = modifyMVar_ threadPumps $ \pumps -> pure $ case lookup thread pumps of
+      Just (count, pump) | count > 1 -> entry (count - 1) pump : others pumps
+      _ -> others pumps
+    entry count pump = (thread, (count, pump))
+    others = filter ((/= thread) . fst)
+
+data EventQueue = EventQueue !Word64 !Word64 ![ObservedWindowEvent]
+
 data Inbox = Inbox
-  { inboxEvents :: !(IORef (Word64, [TimedWindowEvent]))
+  { inboxEvents :: !(IORef EventQueue)
   , inboxFailure :: !(IORef (Maybe SomeException))
-  , inboxCapture :: !(IORef Bool)
+  , inboxInteractive :: !Bool
+  , inboxFocusSince :: !(IORef (Maybe Word64))
+  , inboxPointer :: !(IORef (Maybe PointerLease))
+  , inboxPointerBoundary :: !(IORef Word64)
+  , inboxClip :: !(IORef (Maybe ClipBounds))
   , inboxVisible :: !(IORef Bool)
   , inboxMinimumSize :: !(IORef (Maybe (Int, Int)))
   }
@@ -73,6 +115,7 @@ data Window = Window
   , windowClass :: !String
   , windowProc :: !(FunPtr WindowProc)
   , windowThread :: !Word32
+  , windowPump :: !MessagePump
   , windowInbox :: !Inbox
   , windowLive :: !(IORef Bool)
   , windowClaimed :: !(IORef Bool)
@@ -83,25 +126,37 @@ withWindow :: WindowConfig -> (Window -> IO a) -> IO a
 withWindow = withWindowVisibility True
 
 withWindowVisibility :: Bool -> WindowConfig -> (Window -> IO a) -> IO a
-withWindowVisibility visible config use = runInBoundThread $
-  bracket (setThreadDpiAwarenessContext perMonitorAwareV2) restoreDpi $ \_ ->
-    bracket (openWindow visible config) closeWindow use
+withWindowVisibility visible = withWindowMode (if visible then VisibleWindow else OffscreenWindow)
+
+-- | Create an interactive window whose first show is controlled by the caller.
+withDeferredWindow :: WindowConfig -> (Window -> IO a) -> IO a
+withDeferredWindow = withWindowMode DeferredWindow
+
+data WindowMode = VisibleWindow | DeferredWindow | OffscreenWindow deriving (Eq)
+
+withWindowMode :: WindowMode -> WindowConfig -> (Window -> IO a) -> IO a
+withWindowMode mode config use = runInBoundThread $
+  bracket (setThreadDpiAwarenessContext perMonitorAwareV2) restoreDpi $ \_ -> do
+    thread <- getCurrentThreadId
+    withThreadPump thread $ \pump -> bracket (openWindow mode config thread pump) closeWindow use
   where
     restoreDpi previous =
       unless (previous == nullPtr) (void (setThreadDpiAwarenessContext previous))
 
-openWindow :: Bool -> WindowConfig -> IO Window
-openWindow visible config = mask_ $ do
+openWindow :: WindowMode -> WindowConfig -> Word32 -> MessagePump -> IO Window
+openWindow mode config thread pump = mask_ $ do
   checkExtent (windowWidth config) (windowHeight config)
   when ('\0' `elem` windowTitle config) (throwIO InvalidWindowTitle)
   instanceHandle <- getModuleHandle nullPtr >>= requireHandle "GetModuleHandleW"
   cursor <- loadCursor nullPtr (wordPtrToPtr idcArrow) >>= requireHandle "LoadCursorW"
-  thread <- getCurrentThreadId
-  inbox <- Inbox <$> newIORef (0, []) <*> newIORef Nothing <*> newIORef False <*> newIORef True <*> newIORef Nothing
+  let interactive = mode /= OffscreenWindow
+  inbox <- Inbox <$> newIORef (EventQueue 0 0 []) <*> newIORef Nothing <*> pure interactive
+    <*> newIORef Nothing <*> newIORef Nothing <*> newIORef 0 <*> newIORef Nothing
+    <*> newIORef True <*> newIORef Nothing
   live <- newIORef True
   claimed <- newIORef False
   retained <- newIORef False
-  callback <- makeWindowProc (dispatch inbox)
+  callback <- makeWindowProc (dispatch pump inbox)
   let name = "HaskellGameIO." ++ show (ptrToWordPtr (castFunPtrToPtr callback))
   withWideString name $ \namePtr -> do
     register instanceHandle cursor namePtr callback
@@ -111,12 +166,25 @@ openWindow visible config = mask_ $ do
       dpi <- getDpiForSystem
       (width, height) <- adjustedSize dpi (windowWidth config) (windowHeight config)
       withWideString (windowTitle config) $ \titlePtr ->
-        createWindowEx 0 namePtr titlePtr wsOverlappedWindow cwUseDefault cwUseDefault
+        createWindowEx (if interactive then 0 else wsExNoActivate) namePtr titlePtr wsOverlappedWindow cwUseDefault cwUseDefault
           width height nullPtr nullPtr instanceHandle nullPtr
           >>= requireHandle "CreateWindowExW") `onException` unregister
-    let window = Window hwnd instanceHandle name callback thread inbox live claimed retained
-    (when visible (void (showWindow hwnd swShow)) >> checkCallback inbox >> pure window)
+    let window = Window hwnd instanceHandle name callback thread pump inbox live claimed retained
+    modifyIORef' (pumpWindows pump) ((hwnd, inbox) :)
+    (when (mode == VisibleWindow) (showWindow window) >> checkCallback inbox >> pure window)
       `onException` closeWindow window
+
+-- | Show a window prepared with 'withDeferredWindow'. Offscreen windows
+-- created with @withWindowVisibility False@ remain offscreen.
+showWindow :: Window -> IO ()
+showWindow window = do
+  assertWindowThread window
+  let inbox = windowInbox window
+      hwnd = windowHandle window
+  when (inboxInteractive inbox) $ do
+    void (showWindowNative hwnd swShow)
+    resumeFocus inbox hwnd (enqueue inbox Nothing)
+    checkCallback inbox
 
 closeWindow :: Window -> IO ()
 closeWindow window = mask_ $ do
@@ -125,14 +193,13 @@ closeWindow window = mask_ $ do
   retained <- readIORef (windowRetained window)
   let hwnd = windowHandle window
   let instanceHandle = windowInstance window
+  modifyIORef' (pumpWindows (windowPump window)) (filter ((/= hwnd) . fst))
   -- The class must be unregistered before GHC releases its callable address.
   -- If destruction or unregistration fails, keeping the callback alive is safe.
   let destroy = do
         alive <- isWindow hwnd
         when (alive /= 0) (requireBool "DestroyWindow" =<< destroyWindow hwnd)
-  (do
-    captured <- readIORef (inboxCapture (windowInbox window))
-    when captured (releasePointer (windowInbox window) hwnd True))
+  releaseActivePointer (windowInbox window) hwnd
     `finally` unless retained (destroy >> withWideString (windowClass window) (\name ->
       unregisterAndFree name instanceHandle (windowProc window)))
 
@@ -190,74 +257,187 @@ pollWindowEvents :: Window -> IO [WindowEvent]
 pollWindowEvents window = map windowEvent <$> pollWindowEventsStamped window
 
 pollWindowEventsStamped :: Window -> IO [TimedWindowEvent]
-pollWindowEventsStamped window = do
+pollWindowEventsStamped window = map observedWindowEvent <$> pollWindowEventsObserved window
+
+-- | Drain this window's events in dispatch order. A visible window pumps the
+-- owning thread's queue, while an offscreen window selects its own messages.
+pollWindowEventsObserved :: Window -> IO [ObservedWindowEvent]
+pollWindowEventsObserved window = do
   assertWindowThread window
-  allocaBytesAligned msgSize 8 $ \message -> pump message
-  let inbox = windowInbox window
+  allocaBytesAligned msgSize 8 pump
   checkCallback inbox
-  atomicModifyIORef' (inboxEvents inbox) (\(next, reversed) -> ((next, []), reverse reversed))
+  atomicModifyIORef' (inboxEvents inbox) $ \(EventQueue next latest reversed) ->
+    (EventQueue next latest [], reverse reversed)
   where
+    inbox = windowInbox window
+    loop = windowPump window
+    target = if inboxInteractive inbox then nullPtr else windowHandle window
     pump message = do
-      pending <- peekMessage message nullPtr 0 0 pmRemove
-      when (pending /= 0) $ do
-        kind <- peekByteOff message msgMessageOffset
-        if kind == wmQuit
-          then enqueue (windowInbox window) CloseRequested
-          else do
-            void (translateMessage message)
-            void (dispatchMessage message)
-        pump message
+      pending <- mask_ $ do
+        pending <- peekMessage message target 0 0 pmRemove
+        when (pending /= 0) (dispatchPosted loop message)
+        pure pending
+      when (pending /= 0) (pump message)
+
+dispatchPosted :: MessagePump -> Ptr () -> IO ()
+dispatchPosted pump message = do
+  kind <- peekByteOff message msgMessageOffset
+  milliseconds <- peekByteOff message msgTimeOffset
+  clock <- QueueClock milliseconds <$> getTickCount64 <*> getMonotonicTimeNSec
+  if kind == wmQuit then requestThreadQuit pump clock else do
+    hwnd <- peekByteOff message 0
+    wParam <- peekByteOff message msgWParamOffset
+    lParam <- peekByteOff message msgLParamOffset
+    when (keyMessage kind) $ do
+      windows <- readIORef (pumpWindows pump)
+      allowed <- maybe (pure True) (inputInFocus (Just clock)) (lookup hwnd windows)
+      when allowed (void (translateMessage message))
+    writeIORef (postedMessage pump) (Just (PostedMessage hwnd kind wParam lParam clock))
+    void (dispatchMessage message) `finally` writeIORef (postedMessage pump) Nothing
+
+-- Only the callback for this message may claim its queue time. The slot is
+-- empty while any nested callbacks run, including sent focus or size messages.
+claimPosted :: MessagePump -> Handle -> Word32 -> WordPtr -> IntPtr -> IO (Maybe QueueClock)
+claimPosted pump hwnd kind wParam lParam = do
+  expected <- readIORef (postedMessage pump)
+  case expected of
+    Just (PostedMessage target tag w l clock)
+      | target == hwnd && tag == kind && w == wParam && l == lParam -> do
+          writeIORef (postedMessage pump) Nothing
+          pure (Just clock)
+    _ -> pure Nothing
+
+requestThreadQuit :: MessagePump -> QueueClock -> IO ()
+requestThreadQuit pump clock = do
+  windows <- readIORef (pumpWindows pump)
+  mapM_ (\(hwnd, inbox) -> requestClose inbox hwnd (enqueue inbox (Just clock))) windows
+
+data PointerKind = DragPointer | RelativePointer deriving (Eq)
+data PointerLease = PointerLease !PointerKind !Bool
+data ClipBounds = ClipBounds !Int32 !Int32 !Int32 !Int32 deriving (Eq)
 
 -- | Confinement is available while this window is in the foreground. A
 -- request racing with deactivation leaves capture off.
 setPointerCapture :: Window -> Bool -> IO ()
-setPointerCapture window requested = mask_ $ do
+setPointerCapture window = setPointerMode window DragPointer
+
+-- | Acquire foreground relative mouse input and hide the confined cursor.
+-- Focus or capture loss ends the interval. A fresh request can start another.
+setRelativePointerMode :: Window -> Bool -> IO ()
+setRelativePointerMode window = setPointerMode window RelativePointer
+
+setPointerMode :: Window -> PointerKind -> Bool -> IO ()
+setPointerMode window kind requested = mask_ $ do
   assertWindowThread window
   let inbox = windowInbox window
   let hwnd = windowHandle window
-  current <- readIORef (inboxCapture inbox)
-  when (current /= requested) $
-    if requested
-      then acquirePointer inbox hwnd
-      else releasePointer inbox hwnd True
+  current <- pointerMode inbox
+  if requested && current /= Just kind then do
+    releaseActivePointer inbox hwnd
+    acquirePointer window kind
+  else when (not requested && current == Just kind) (releaseActivePointer inbox hwnd)
 
 windowPointerCaptured :: Window -> IO Bool
-windowPointerCaptured window = do
-  assertWindowThread window
-  readIORef (inboxCapture (windowInbox window))
+windowPointerCaptured window = windowUsesPointerMode window DragPointer
 
-acquirePointer :: Inbox -> Handle -> IO ()
-acquirePointer inbox hwnd = do
-  foreground <- getForegroundWindow
-  when (foreground == hwnd) $ do
-    rawMouse hwnd 0
-    let removeRaw = rawMouse nullPtr ridevRemove
-    clipped <- clipToClient hwnd `onException` removeRaw
-    if not clipped then removeRaw else do
-      let rollback = releasePointer inbox hwnd True
-      (captured, active) <- (do
-          void (setCapture hwnd)
-          (,) <$> getCapture <*> getForegroundWindow
+windowRelativePointerMode :: Window -> IO Bool
+windowRelativePointerMode window = windowUsesPointerMode window RelativePointer
+
+windowUsesPointerMode :: Window -> PointerKind -> IO Bool
+windowUsesPointerMode window kind = do
+  assertWindowThread window
+  (== Just kind) <$> pointerMode (windowInbox window)
+
+pointerMode :: Inbox -> IO (Maybe PointerKind)
+pointerMode inbox = fmap (\(PointerLease kind _) -> kind) <$> readIORef (inboxPointer inbox)
+
+acquirePointer :: Window -> PointerKind -> IO ()
+acquirePointer window kind = do
+  eligible <- pointerEligible inbox hwnd
+  available <- if eligible && kind == DragPointer then (== nullPtr) <$> getCapture else pure eligible
+  when available $ do
+    boundary <- readIORef (inboxPointerBoundary inbox)
+    raw <- acquireRawMouse hwnd
+    when (raw || kind == DragPointer) $ do
+      let lease = PointerLease kind raw
+          rollback = releasePointerLease inbox hwnd lease
+          eligibleAtBoundary = do
+            same <- (== boundary) <$> readIORef (inboxPointerBoundary inbox)
+            if same then pointerEligible inbox hwnd else pure False
+      acquired <- (do
+        drained <- if raw then discardQueuedRawMotion window else pure True
+        when (kind == RelativePointer) (discardObservedMotion inbox)
+        stillEligible <- eligibleAtBoundary
+        if not (drained && stillEligible) then pure False else do
+          confined <- clipToClient inbox hwnd
+          allowed <- eligibleAtBoundary
+          if not (confined && allowed) then pure False else do
+            captured <- case kind of
+              RelativePointer -> pure True
+              DragPointer -> void (setCapture hwnd) >> ((== hwnd) <$> getCapture)
+            active <- eligibleAtBoundary
+            when (active && not captured) (win32Failure "SetCapture")
+            when (active && captured) $ do
+              when (kind == RelativePointer) (applyPointerVisible False)
+              writeIORef (inboxPointer inbox) (Just lease)
+            pure (active && captured)
         ) `onException` rollback
-      if active == hwnd
-        then (unless (captured == hwnd) (win32Failure "SetCapture") >> writeIORef (inboxCapture inbox) True)
-          `onException` rollback
-        else rollback
+      unless acquired rollback
+  where
+    inbox = windowInbox window
+    hwnd = windowHandle window
+
+pointerEligible :: Inbox -> Handle -> IO Bool
+pointerEligible inbox hwnd = do
+  focused <- inputInFocus Nothing inbox
+  if not focused then pure False else do
+    foreground <- getForegroundWindow
+    if foreground /= hwnd then pure False else do
+      active <- getFocus
+      minimized <- isIconic hwnd
+      visible <- isWindowVisible hwnd
+      enabled <- isWindowEnabled hwnd
+      pure (active == hwnd && minimized == 0 && visible /= 0 && enabled /= 0)
+
+-- Old raw packets can still be queued after unregistering the device. Give
+-- them to DefWindowProc before activating another lease. A continuously
+-- refilling queue may defer acquisition until the next request.
+discardQueuedRawMotion :: Window -> IO Bool
+discardQueuedRawMotion window = allocaBytesAligned msgSize 8 (drain rawDrainLimit)
+  where
+    drain 0 _ = pure False
+    drain remaining message = do
+      pending <- peekMessage message (windowHandle window) wmInput wmInput pmRemove
+      if pending == 0 then pure True else do
+        dispatchPosted (windowPump window) message
+        drain (remaining - 1) message
+    rawDrainLimit = 10000 :: Int
+
+discardObservedMotion :: Inbox -> IO ()
+discardObservedMotion inbox = modifyIORef' (inboxEvents inbox) $ \(EventQueue next latest events) ->
+  EventQueue next latest (filter keep events)
+  where
+    keep event = case windowEvent (observedWindowEvent event) of
+      WindowPointerDelta _ _ -> False
+      _ -> True
 
 setPointerVisible :: Window -> Bool -> IO ()
 setPointerVisible window visible = do
   assertWindowThread window
   let inbox = windowInbox window
-  changed <- atomicModifyIORef' (inboxVisible inbox) (\previous -> (visible, previous /= visible))
-  captured <- readIORef (inboxCapture inbox)
-  -- WM_SETCURSOR maintains the policy during movement. Apply a change also
-  -- when the pointer is stationary over our client area.
-  applyNow <- if captured then pure True else if changed then pointerOverClient (windowHandle window) else pure False
-  when applyNow $ do
-    cursor <- if visible
-      then loadCursor nullPtr (wordPtrToPtr idcArrow) >>= requireHandle "LoadCursorW"
-      else pure nullPtr
-    void (setCursor cursor)
+  when (inboxInteractive inbox) $ do
+    changed <- atomicModifyIORef' (inboxVisible inbox) (\previous -> (visible, previous /= visible))
+    mode <- pointerMode inbox
+    -- WM_SETCURSOR also applies the policy when the pointer next moves.
+    overClient <- if changed then pointerOverClient (windowHandle window) else pure False
+    when (mode /= Nothing || overClient) (applyPointerVisible (visible && mode /= Just RelativePointer))
+
+applyPointerVisible :: Bool -> IO ()
+applyPointerVisible visible = do
+  cursor <- if visible
+    then loadCursor nullPtr (wordPtrToPtr idcArrow) >>= requireHandle "LoadCursorW"
+    else pure nullPtr
+  void (setCursor cursor)
 
 pointerOverClient :: Handle -> IO Bool
 pointerOverClient hwnd = allocaBytesAligned pointSize 8 $ \point -> do
@@ -272,15 +452,21 @@ pointerOverClient hwnd = allocaBytesAligned pointSize 8 $ \point -> do
       (width, height) <- clientSize hwnd
       pure (mapped /= 0 && x >= 0 && x < width && y >= 0 && y < height)
 
-dispatch :: Inbox -> WindowProc
-dispatch inbox hwnd message wParam lParam =
-  mask $ \restore ->
-    restore process `catch` \exception -> do
+dispatch :: MessagePump -> Inbox -> WindowProc
+dispatch pump inbox hwnd message wParam lParam =
+  mask $ \restore -> do
+    queued <- claimPosted pump hwnd message wParam lParam
+    restore (process queued) `catch` \exception -> do
       writeIORef (inboxFailure inbox) (Just exception)
       defWindowProc hwnd message wParam lParam
   where
-    process
-      | message == wmClose = enqueue inbox CloseRequested >> pure 0
+    process queued
+      | message == wmClose = requestClose inbox hwnd emit >> pure 0
+      | message == wmDestroy = leaveFocus inbox hwnd emit >> useDefault
+      | message == wmCancelMode || message == wmEnterMenuLoop || message == wmEnterSizeMove =
+          cancelPointer inbox hwnd emit >> useDefault
+      | (message == wmShowWindow || message == wmEnable) && wParam == 0 =
+          leaveFocus inbox hwnd emit >> useDefault
       | message == wmGetMinMaxInfo = do
           minimumSize <- readIORef (inboxMinimumSize inbox)
           case minimumSize of
@@ -294,14 +480,12 @@ dispatch inbox hwnd message wParam lParam =
               pure 0
       | message == wmSize = do
           (width, height) <- if wParam == sizeMinimized then pure (0, 0) else clientSize hwnd
-          captured <- readIORef (inboxCapture inbox)
-          when captured $ do
-            clipped <- if width == 0 || height == 0 then pure False else clipToClient hwnd
-            unless clipped $ do
-              releasePointer inbox hwnd True
-              enqueue inbox WindowPointerCaptureLost
-          enqueue inbox (WindowResized width height)
+          if width == 0 || height == 0 then leaveFocus inbox hwnd emit else do
+            reclip
+            resumeFocus inbox hwnd emit
+          emit (WindowResized width height)
           pure 0
+      | message == wmMove = reclip >> useDefault
       | message == wmDpiChanged = do
           let rect = intPtrToPtr lParam
           left <- peekByteOff rect rectLeft
@@ -311,52 +495,108 @@ dispatch inbox hwnd message wParam lParam =
           requireBool "SetWindowPos (WM_DPICHANGED)" =<< setWindowPos hwnd nullPtr
             left top (right - left) (bottom - top) (swpNoZOrder .|. swpNoActivate)
           pure 0
-      | message == wmSetFocus = enqueue inbox (WindowFocusChanged True) >> pure 0
-      | message == wmActivate && lowWord wParam == 0 = do
-          captured <- readIORef (inboxCapture inbox)
-          when captured $ do
-            releasePointer inbox hwnd True
-            enqueue inbox WindowPointerCaptureLost
-          useDefault
-      | message == wmKillFocus = do
-          captured <- readIORef (inboxCapture inbox)
-          when captured (releasePointer inbox hwnd True)
-          enqueue inbox (WindowFocusChanged False)
-          pure 0
+      | message == wmSetFocus = enterFocus inbox emit >> pure 0
+      | message == wmActivate =
+          if lowWord wParam == 0 || (wParam `shiftR` 16) .&. 0xffff /= 0 then
+            leaveFocus inbox hwnd emit >> useDefault
+          else do
+            result <- useDefault
+            resumeFocus inbox hwnd emit
+            pure result
+      | message == wmKillFocus = leaveFocus inbox hwnd emit >> pure 0
       | message == wmCaptureChanged = do
-          captured <- readIORef (inboxCapture inbox)
-          when captured $ do
-            releasePointer inbox hwnd False
-            enqueue inbox WindowPointerCaptureLost
+          mode <- pointerMode inbox
+          when (mode == Just DragPointer && intPtrToPtr lParam /= hwnd) (cancelPointer inbox hwnd emit)
           pure 0
-      | message == wmSetCursor && lowWord lParam == htClient = do
+      | message == wmSetCursor && lowWord lParam == htClient && inboxInteractive inbox = do
           visible <- readIORef (inboxVisible inbox)
-          if visible then useDefault else setCursor nullPtr >> pure 1
-      | message == wmInput = rawMotion inbox lParam >> useDefault
-      | message == wmKeyDown || message == wmKeyUp = keyEvent >> pure 0
-      | message == wmSysKeyDown || message == wmSysKeyUp = keyEvent >> useDefault
-      | message == wmChar = enqueue inbox (WindowTextCodeUnit (fromIntegral wParam)) >> pure 0
-      | message == wmMouseMove = enqueue inbox (WindowPointerMoved x y) >> pure 0
+          mode <- pointerMode inbox
+          if visible && mode /= Just RelativePointer then useDefault else setCursor nullPtr >> pure 1
+      | message == wmInput = do
+          when (wParam .&. 0xff == 0) (whenFocused (rawMotion inbox lParam emit))
+          useDefault
+      | keyMessage message = do
+          allowed <- inputInFocus queued inbox
+          if not allowed then pure 0 else do
+            emit keyEvent
+            if message == wmSysKeyDown || message == wmSysKeyUp then useDefault else pure 0
+      | message == wmChar = whenFocused (emit (WindowTextCodeUnit (fromIntegral wParam))) >> pure 0
+      | message == wmMouseMove = when (inboxInteractive inbox) (emit (WindowPointerMoved x y)) >> pure 0
       | Just (button, down) <- mouseButton message wParam = do
-          enqueue inbox (WindowPointerButton button down x y)
+          whenFocused (emit (WindowPointerButton button down x y))
           pure (if button == PointerX1 || button == PointerX2 then 1 else 0)
       | message == wmMouseWheel || message == wmMouseHWheel = do
-          (clientX, clientY) <- screenPoint hwnd x y
-          let delta = signedHighWord wParam
-          let (horizontal, vertical) = if message == wmMouseWheel then (0, delta) else (delta, 0)
-          enqueue inbox (WindowPointerWheel horizontal vertical clientX clientY)
+          whenFocused $ do
+            (clientX, clientY) <- screenPoint hwnd x y
+            let delta = signedHighWord wParam
+            let (horizontal, vertical) = if message == wmMouseWheel then (0, delta) else (delta, 0)
+            emit (WindowPointerWheel horizontal vertical clientX clientY)
           pure 0
       | otherwise = useDefault
+      where
+        emit = enqueue inbox queued
+        whenFocused action = inputInFocus queued inbox >>= \allowed -> when allowed action
+        reclip = do
+          mode <- pointerMode inbox
+          when (mode /= Nothing) $ do
+            boundary <- readIORef (inboxPointerBoundary inbox)
+            clipped <- clipToClient inbox hwnd
+            stayedActive <- (== boundary) <$> readIORef (inboxPointerBoundary inbox)
+            if stayedActive then unless clipped (cancelPointer inbox hwnd emit) else
+              releaseOwnedClip inbox hwnd
     useDefault = defWindowProc hwnd message wParam lParam
     x = fromIntegral (fromIntegral lParam :: Int16)
     y = signedHighWord lParam
-    keyEvent = enqueue inbox $ WindowKeyChanged KeyMessage
+    keyEvent = WindowKeyChanged KeyMessage
       { keyVirtual = fromIntegral wParam
       , keyScanCode = fromIntegral ((lParam `shiftR` 16) .&. 0xff)
       , keyExtended = testBit lParam 24
       , keyDown = message == wmKeyDown || message == wmSysKeyDown
       , keyRepeated = (message == wmKeyDown || message == wmSysKeyDown) && testBit lParam 30
       }
+
+keyMessage :: Word32 -> Bool
+keyMessage message = message == wmKeyDown || message == wmKeyUp || message == wmSysKeyDown || message == wmSysKeyUp
+
+inputInFocus :: Maybe QueueClock -> Inbox -> IO Bool
+inputInFocus queued inbox = do
+  focus <- readIORef (inboxFocusSince inbox)
+  pure $ case focus of
+    Nothing -> False
+    Just gained -> case queued of
+      Nothing -> True
+      Just (QueueClock posted uptime _) -> maybe True (>= gained) (unwrapQueueTimeMSec posted uptime)
+
+enterFocus :: Inbox -> (WindowEvent -> IO ()) -> IO ()
+enterFocus inbox emit = when (inboxInteractive inbox) $ do
+  focus <- readIORef (inboxFocusSince inbox)
+  when (focus == Nothing) $ do
+    now <- getTickCount64
+    writeIORef (inboxFocusSince inbox) (Just now)
+    emit (WindowFocusChanged True)
+
+resumeFocus :: Inbox -> Handle -> (WindowEvent -> IO ()) -> IO ()
+resumeFocus inbox hwnd emit = when (inboxInteractive inbox) $ do
+  current <- getFocus
+  minimized <- isIconic hwnd
+  foreground <- getForegroundWindow
+  when (current == hwnd && foreground == hwnd && minimized == 0) (enterFocus inbox emit)
+
+leaveFocus :: Inbox -> Handle -> (WindowEvent -> IO ()) -> IO ()
+leaveFocus inbox hwnd emit = do
+  focus <- atomicModifyIORef' (inboxFocusSince inbox) (\current -> (Nothing, current))
+  cancelPointer inbox hwnd emit `finally`
+    when (focus /= Nothing) (emit (WindowFocusChanged False))
+
+cancelPointer :: Inbox -> Handle -> (WindowEvent -> IO ()) -> IO ()
+cancelPointer inbox hwnd emit = do
+  modifyIORef' (inboxPointerBoundary inbox) (+ 1)
+  mode <- pointerMode inbox
+  when (mode /= Nothing) $
+    releaseActivePointer inbox hwnd `finally` emit WindowPointerCaptureLost
+
+requestClose :: Inbox -> Handle -> (WindowEvent -> IO ()) -> IO ()
+requestClose inbox hwnd emit = cancelPointer inbox hwnd emit `finally` emit CloseRequested
 
 mouseButton :: Word32 -> WordPtr -> Maybe (PointerButton, Bool)
 mouseButton message wParam
@@ -372,13 +612,16 @@ mouseButton message wParam
   where
     xButton = if signedHighWord wParam == 1 then PointerX1 else PointerX2
 
-enqueue :: Inbox -> WindowEvent -> IO ()
-enqueue inbox event = do
+enqueue :: Inbox -> Maybe QueueClock -> WindowEvent -> IO ()
+enqueue inbox queued event = do
   time <- getMonotonicTimeNSec
-  atomicModifyIORef' (inboxEvents inbox) $ \(next, events) ->
-    let timed = TimedWindowEvent time next event
-        following = next + 1
-    in following `seq` ((following, timed : events), ())
+  let !timing = estimate <$> queued
+  atomicModifyIORef' (inboxEvents inbox) $ \(EventQueue next latest events) ->
+    let !observed = observeWindowEvent latest (TimedWindowEvent time next event) timing
+        nextTime = windowEventTimeNSec (replayWindowEvent observed)
+    in (EventQueue (next + 1) nextTime (observed : events), ())
+  where
+    estimate (QueueClock milliseconds uptime host) = estimateQueueTiming milliseconds uptime host
 
 checkCallback :: Inbox -> IO ()
 checkCallback inbox = do
@@ -437,39 +680,75 @@ screenPoint hwnd x y = allocaBytesAligned pointSize 4 $ \point -> do
   clientY <- peekByteOff point pointY :: IO Int32
   pure (fromIntegral clientX, fromIntegral clientY)
 
-clipToClient :: Handle -> IO Bool
-clipToClient hwnd = do
+clipToClient :: Inbox -> Handle -> IO Bool
+clipToClient inbox hwnd = do
   foreground <- getForegroundWindow
   if foreground /= hwnd then pure False else
     allocaBytesAligned rectSize 4 $ \rect -> do
       requireBool "GetClientRect" =<< getClientRect hwnd rect
-      requireBool "ClientToScreen (top left)" =<< clientToScreen hwnd rect
-      requireBool "ClientToScreen (bottom right)" =<< clientToScreen hwnd (rect `plusPtr` rectRight)
-      setClip hwnd "ClipCursor" rect
+      width <- peekByteOff rect rectRight :: IO Int32
+      height <- peekByteOff rect rectBottom :: IO Int32
+      if width <= 0 || height <= 0 then pure False else do
+        requireBool "ClientToScreen (top left)" =<< clientToScreen hwnd rect
+        requireBool "ClientToScreen (bottom right)" =<< clientToScreen hwnd (rect `plusPtr` rectRight)
+        requested <- readClipBounds rect
+        previous <- readIORef (inboxClip inbox)
+        current <- traverse (const currentClip) previous
+        if maybe False (/= previous) current then pure False else do
+          active <- getForegroundWindow
+          if active /= hwnd then pure False else do
+            installed <- setClip hwnd "ClipCursor" rect
+            when installed $ do
+              actual <- currentClip
+              writeIORef (inboxClip inbox) (Just (maybe requested id actual))
+            pure installed
 
-releasePointer :: Inbox -> Handle -> Bool -> IO ()
-releasePointer inbox hwnd releaseOsCapture = do
-  writeIORef (inboxCapture inbox) False
-  let unclip = void (setClip hwnd "ClipCursor (release)" nullPtr)
-  let release = when releaseOsCapture $ do
-        captured <- getCapture
-        when (captured == hwnd) (requireBool "ReleaseCapture" =<< releaseCapture)
-  unclip `finally` (release `finally` rawMouse nullPtr ridevRemove)
+readClipBounds :: Ptr () -> IO ClipBounds
+readClipBounds rect = ClipBounds <$> peekByteOff rect rectLeft <*> peekByteOff rect rectTop
+  <*> peekByteOff rect rectRight <*> peekByteOff rect rectBottom
+
+currentClip :: IO (Maybe ClipBounds)
+currentClip = allocaBytesAligned rectSize 4 $ \rect -> do
+  ok <- getClipCursor rect
+  if ok == 0 then pure Nothing else Just <$> readClipBounds rect
+
+releaseActivePointer :: Inbox -> Handle -> IO ()
+releaseActivePointer inbox hwnd = do
+  lease <- atomicModifyIORef' (inboxPointer inbox) (\held -> (Nothing, held))
+  mapM_ (releasePointerLease inbox hwnd) lease
+
+releasePointerLease :: Inbox -> Handle -> PointerLease -> IO ()
+releasePointerLease inbox hwnd (PointerLease kind hasRaw) =
+  releaseOwnedClip inbox hwnd `finally` (releaseDrag `finally` (releaseRaw `finally` restoreCursor))
+  where
+    releaseDrag = when (kind == DragPointer) $ do
+      captured <- getCapture
+      when (captured == hwnd) (requireBool "ReleaseCapture" =<< releaseCapture)
+    releaseRaw = when hasRaw (releaseRawMouse hwnd)
+    restoreCursor = when (kind == RelativePointer) $ do
+      foreground <- getForegroundWindow
+      when (foreground == hwnd) $ do
+        inside <- pointerOverClient hwnd
+        when inside (readIORef (inboxVisible inbox) >>= applyPointerVisible)
+
+releaseOwnedClip :: Inbox -> Handle -> IO ()
+releaseOwnedClip inbox hwnd = do
+  owned <- atomicModifyIORef' (inboxClip inbox) (\previous -> (Nothing, previous))
+  mapM_ release owned
+  where
+    release bounds = do
+      current <- currentClip
+      when (current == Just bounds) (void (setClip hwnd "ClipCursor (release)" nullPtr))
 
 setClip :: Handle -> String -> Ptr () -> IO Bool
 setClip hwnd operation rect = do
-  foreground <- getForegroundWindow
-  -- Another foreground window may own the shared clipping rectangle now.
-  if foreground /= hwnd && (rect /= nullPtr || foreground /= nullPtr)
-    then pure False
-    else do
-      success <- clipCursor rect
-      if success /= 0 then pure True else do
-        errorCode <- getLastError
-        active <- getForegroundWindow
-        if errorCode == 5 && active /= hwnd
-          then pure False
-          else throwIO (Win32Failed operation errorCode)
+  success <- clipCursor rect
+  if success /= 0 then pure True else do
+    errorCode <- getLastError
+    active <- getForegroundWindow
+    if errorCode == 5 && active /= hwnd
+      then pure False
+      else throwIO (Win32Failed operation errorCode)
 
 rawMouse :: Handle -> Word32 -> IO ()
 rawMouse hwnd flags = allocaBytesAligned rawDeviceSize 8 $ \device -> do
@@ -479,19 +758,69 @@ rawMouse hwnd flags = allocaBytesAligned rawDeviceSize 8 $ \device -> do
   pokeByteOff device 8 hwnd
   requireBool "RegisterRawInputDevices" =<< registerRawInputDevices device 1 (fromIntegral rawDeviceSize)
 
-rawMotion :: Inbox -> IntPtr -> IO ()
-rawMotion inbox lParam = do
-  captured <- readIORef (inboxCapture inbox)
-  when captured $ alloca $ \size -> allocaBytesAligned rawMouseSize 8 $ \raw -> do
-    poke size (fromIntegral rawMouseSize)
-    count <- getRawInputData (intPtrToPtr lParam) ridInput raw size (fromIntegral rawHeaderSize)
-    when (count == fromIntegral rawMouseSize) $ do
-      kind <- peekByteOff raw rawType :: IO Word32
-      flags <- peekByteOff raw rawMouseFlags :: IO Word16
-      when (kind == rimTypeMouse && not (testBit flags 0)) $ do
-        dx <- peekByteOff raw rawMouseX :: IO Int32
-        dy <- peekByteOff raw rawMouseY :: IO Int32
-        when (dx /= 0 || dy /= 0) $ enqueue inbox (WindowPointerDelta (fromIntegral dx) (fromIntegral dy))
+-- The registration is process-wide. Protect Game IO's check and update
+-- against each other, and respect an existing registration from the host.
+{-# NOINLINE rawRegistry #-}
+rawRegistry :: MVar ()
+rawRegistry = unsafePerformIO (newMVar ())
+
+acquireRawMouse :: Handle -> IO Bool
+acquireRawMouse hwnd = withMVar rawRegistry $ \() -> do
+  registrations <- registeredMice
+  if null registrations then rawMouse hwnd 0 >> pure True else pure False
+
+releaseRawMouse :: Handle -> IO ()
+releaseRawMouse hwnd = withMVar rawRegistry $ \() -> do
+  registrations <- registeredMice
+  when (elem (2, 0, hwnd) registrations) (rawMouse nullPtr ridevRemove)
+
+registeredMice :: IO [(Word16, Word32, Handle)]
+registeredMice = alloca $ \count -> fetch count (3 :: Int)
+  where
+    deviceSize = fromIntegral rawDeviceSize
+    fetch count attempts = do
+      poke count 0
+      status <- getRegisteredRawInputDevices nullPtr count deviceSize
+      when (status == maxBound) $ do
+        problem <- getLastError
+        unless (problem == errorInsufficientBuffer) (throwIO (Win32Failed operation problem))
+      required <- peek count
+      if required == 0 then pure [] else
+        allocaBytesAligned (fromIntegral required * rawDeviceSize) 8 $ \devices -> do
+          returned <- getRegisteredRawInputDevices devices count deviceSize
+          if returned /= maxBound then readDevices devices (fromIntegral returned) [] else do
+            problem <- getLastError
+            if problem == errorInsufficientBuffer && attempts > 1 then fetch count (attempts - 1) else
+              throwIO (Win32Failed operation problem)
+    operation = "GetRegisteredRawInputDevices"
+    readDevices :: Ptr () -> Int -> [(Word16, Word32, Handle)] -> IO [(Word16, Word32, Handle)]
+    readDevices _ 0 found = pure found
+    readDevices device remaining found = do
+      page <- peekByteOff device 0 :: IO Word16
+      usage <- peekByteOff device 2
+      matches <- if page == 1 && (usage == 2 || usage == 0)
+        then do
+          flags <- peekByteOff device 4
+          hwnd <- peekByteOff device 8
+          pure ((usage, flags, hwnd) : found)
+        else pure found
+      readDevices (device `plusPtr` rawDeviceSize) (remaining - 1) matches
+
+rawMotion :: Inbox -> IntPtr -> (WindowEvent -> IO ()) -> IO ()
+rawMotion inbox lParam emit = do
+  lease <- readIORef (inboxPointer inbox)
+  case lease of
+    Just (PointerLease _ True) -> alloca $ \size -> allocaBytesAligned rawMouseSize 8 $ \raw -> do
+      poke size (fromIntegral rawMouseSize)
+      count <- getRawInputData (intPtrToPtr lParam) ridInput raw size (fromIntegral rawHeaderSize)
+      when (count == fromIntegral rawMouseSize) $ do
+        kind <- peekByteOff raw rawType :: IO Word32
+        flags <- peekByteOff raw rawMouseFlags :: IO Word16
+        when (kind == rimTypeMouse && not (testBit flags 0)) $ do
+          dx <- peekByteOff raw rawMouseX :: IO Int32
+          dy <- peekByteOff raw rawMouseY :: IO Int32
+          when (dx /= 0 || dy /= 0) (emit (WindowPointerDelta (fromIntegral dx) (fromIntegral dy)))
+    _ -> pure ()
 
 withWideString :: String -> (Ptr Word16 -> IO a) -> IO a
 withWideString value = withArray0 0 (concatMap utf16 value)
@@ -534,9 +863,14 @@ wcInstance = 24
 wcCursor = 40
 wcName = 64
 
-msgSize, msgMessageOffset, rectSize, rectLeft, rectTop, rectRight, rectBottom :: Int
+msgSize, msgMessageOffset, msgWParamOffset, msgLParamOffset, msgTimeOffset :: Int
 msgSize = 48
 msgMessageOffset = 8
+msgWParamOffset = 16
+msgLParamOffset = 24
+msgTimeOffset = 32
+
+rectSize, rectLeft, rectTop, rectRight, rectBottom :: Int
 rectSize = 16
 rectLeft = 0
 rectTop = 4
@@ -564,8 +898,9 @@ minMaxMinimumHeight = 28
 perMonitorAwareV2 :: Handle
 perMonitorAwareV2 = intPtrToPtr (-4)
 
-wsOverlappedWindow, pmRemove, swpNoMove, swpNoZOrder, swpNoActivate :: Word32
+wsOverlappedWindow, wsExNoActivate, pmRemove, swpNoMove, swpNoZOrder, swpNoActivate :: Word32
 wsOverlappedWindow = 0x00cf0000
+wsExNoActivate = 0x08000000
 pmRemove = 1
 swpNoMove = 0x0002
 swpNoZOrder = 0x0004
@@ -587,13 +922,22 @@ ridInput = 0x10000003
 ridevRemove = 1
 rimTypeMouse = 0
 
-wmSize, wmActivate, wmSetFocus, wmKillFocus, wmClose, wmQuit, wmSetCursor, wmGetMinMaxInfo, wmInput :: Word32
+errorInsufficientBuffer :: Word32
+errorInsufficientBuffer = 122
+
+wmDestroy, wmMove, wmSize, wmActivate, wmSetFocus, wmKillFocus, wmEnable, wmClose, wmQuit,
+  wmShowWindow, wmCancelMode, wmSetCursor, wmGetMinMaxInfo, wmInput :: Word32
+wmDestroy = 0x0002
+wmMove = 0x0003
 wmSize = 0x0005
 wmActivate = 0x0006
 wmSetFocus = 0x0007
 wmKillFocus = 0x0008
+wmEnable = 0x000a
 wmClose = 0x0010
 wmQuit = 0x0012
+wmShowWindow = 0x0018
+wmCancelMode = 0x001f
 wmSetCursor = 0x0020
 wmGetMinMaxInfo = 0x0024
 wmInput = 0x00ff
@@ -615,16 +959,19 @@ wmRightUp = 0x0205
 wmMiddleDown = 0x0207
 wmMiddleUp = 0x0208
 
-wmMouseWheel, wmMouseHWheel, wmXDown, wmXUp, wmCaptureChanged :: Word32
+wmMouseWheel, wmMouseHWheel, wmXDown, wmXUp, wmEnterMenuLoop, wmCaptureChanged, wmEnterSizeMove :: Word32
 wmMouseWheel = 0x020a
 wmMouseHWheel = 0x020e
 wmXDown = 0x020b
 wmXUp = 0x020c
+wmEnterMenuLoop = 0x0211
 wmCaptureChanged = 0x0215
+wmEnterSizeMove = 0x0231
 
 foreign import ccall "wrapper" makeWindowProc :: WindowProc -> IO (FunPtr WindowProc)
 foreign import ccall unsafe "GetCurrentThreadId" getCurrentThreadId :: IO Word32
 foreign import ccall unsafe "GetLastError" getLastError :: IO Word32
+foreign import ccall unsafe "GetTickCount64" getTickCount64 :: IO Word64
 foreign import ccall unsafe "GetModuleHandleW" getModuleHandle :: Ptr Word16 -> IO Handle
 foreign import ccall safe "LoadCursorW" loadCursor :: Handle -> Ptr Word16 -> IO Handle
 foreign import ccall safe "RegisterClassExW" registerClassEx :: Ptr () -> IO Word16
@@ -635,8 +982,10 @@ foreign import ccall safe "CreateWindowExW" createWindowEx
 foreign import ccall safe "DestroyWindow" destroyWindow :: Handle -> IO WinBool
 foreign import ccall unsafe "IsWindow" isWindow :: Handle -> IO WinBool
 foreign import ccall unsafe "IsIconic" isIconic :: Handle -> IO WinBool
+foreign import ccall unsafe "IsWindowVisible" isWindowVisible :: Handle -> IO WinBool
+foreign import ccall unsafe "IsWindowEnabled" isWindowEnabled :: Handle -> IO WinBool
 foreign import ccall safe "DefWindowProcW" defWindowProc :: WindowProc
-foreign import ccall safe "ShowWindow" showWindow :: Handle -> Int32 -> IO WinBool
+foreign import ccall safe "ShowWindow" showWindowNative :: Handle -> Int32 -> IO WinBool
 foreign import ccall safe "PeekMessageW" peekMessage
   :: Ptr () -> Handle -> Word32 -> Word32 -> Word32 -> IO WinBool
 foreign import ccall safe "TranslateMessage" translateMessage :: Ptr () -> IO WinBool
@@ -652,15 +1001,19 @@ foreign import ccall unsafe "SetThreadDpiAwarenessContext" setThreadDpiAwareness
 foreign import ccall unsafe "ScreenToClient" screenToClient :: Handle -> Ptr () -> IO WinBool
 foreign import ccall unsafe "ClientToScreen" clientToScreen :: Handle -> Ptr () -> IO WinBool
 foreign import ccall safe "ClipCursor" clipCursor :: Ptr () -> IO WinBool
+foreign import ccall unsafe "GetClipCursor" getClipCursor :: Ptr () -> IO WinBool
 foreign import ccall safe "SetCapture" setCapture :: Handle -> IO Handle
 foreign import ccall safe "ReleaseCapture" releaseCapture :: IO WinBool
 foreign import ccall unsafe "GetCapture" getCapture :: IO Handle
 foreign import ccall unsafe "GetForegroundWindow" getForegroundWindow :: IO Handle
+foreign import ccall unsafe "GetFocus" getFocus :: IO Handle
 foreign import ccall unsafe "GetCursorPos" getCursorPos :: Ptr () -> IO WinBool
 -- The Windows x64 ABI passes the eight-byte POINT aggregate by value.
 foreign import ccall safe "WindowFromPoint" windowFromPoint :: Word64 -> IO Handle
 foreign import ccall unsafe "SetCursor" setCursor :: Handle -> IO Handle
 foreign import ccall safe "RegisterRawInputDevices" registerRawInputDevices
   :: Ptr () -> Word32 -> Word32 -> IO WinBool
+foreign import ccall unsafe "GetRegisteredRawInputDevices" getRegisteredRawInputDevices
+  :: Ptr () -> Ptr Word32 -> Word32 -> IO Word32
 foreign import ccall unsafe "GetRawInputData" getRawInputData
   :: Handle -> Word32 -> Ptr () -> Ptr Word32 -> Word32 -> IO Word32

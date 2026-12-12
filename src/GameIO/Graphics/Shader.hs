@@ -21,6 +21,9 @@ module GameIO.Graphics.Shader
       Uniform, UnsignedLiteral, SignedBits, UnsignedFloat, CountFromFloat, UnsignedBinary)
   , FloatShape(..)
   , VectorShape(..)
+  , FloatValue(..)
+  , VectorValue(..)
+  , splat
   , FloatUnaryOp(..)
   , FloatBinaryOp(..)
   , FloatTernaryOp(..)
@@ -56,16 +59,25 @@ module GameIO.Graphics.Shader
   , evaluateVertexWith
   , evaluateVertexSampled
   , evaluateFragment
+  , evaluateFragmentWithDepth
   , textureBinding
   , textureSet
   ) where
 
 import Control.Monad (forM_)
+import Control.Monad.Trans.State.Strict (State, evalState, gets, modify')
 import Data.Bits ((.&.), (.|.), shiftL, shiftR, xor)
 import Data.Char (ord)
+import qualified Data.Foldable as Foldable
+import qualified Data.IntMap.Strict as IntMap
+import qualified Data.IntSet as IntSet
+import qualified Data.Map.Strict as Map
+import Data.Typeable (Typeable, eqT, (:~:)(Refl))
 import Data.Word (Word8, Word32)
 import GameIO.Graphics.Plan
 import GHC.Float (castFloatToWord32)
+import System.IO.Unsafe (unsafePerformIO)
+import System.Mem.StableName (StableName, eqStableName, hashStableName, makeStableName)
 
 data ShaderStage = VertexStage | FragmentStage
 
@@ -91,7 +103,8 @@ data Component vector where
   Z4 :: Component Vec4
   W4 :: Component Vec4
 
-data FloatUnaryOp = NegateF | Absolute | FloorF | Fract | Sin | Cos | Asin | Exp | Exp2 | Sqrt | InverseSqrt
+data FloatUnaryOp = NegateF | Absolute | SignF | FloorF | Fract | Sin | Cos | Tan | Asin | Acos | Atan
+                  | Sinh | Cosh | Tanh | Asinh | Acosh | Atanh | Exp | Exp2 | Log | Sqrt | InverseSqrt
   deriving (Eq, Show)
 
 data FloatBinaryOp = AddF | SubtractF | MultiplyF | DivideF | Minimum | Maximum | Power | Step | Atan2
@@ -193,18 +206,63 @@ data Expr local (stage :: ShaderStage) value where
 letExpr :: Expr local stage a -> (Expr local stage a -> Expr local stage b) -> Expr local stage b
 letExpr = LetExpr
 
-instance Num (Expr local stage Float) where
-  (+) = FloatBinary Float1 AddF
-  (-) = FloatBinary Float1 SubtractF
-  (*) = FloatBinary Float1 MultiplyF
-  negate = FloatUnary Float1 NegateF
-  abs = FloatUnary Float1 Absolute
-  signum x = If Float1 (Compare Less x 0) (-1) (If Float1 (Compare Greater x 0) 1 0)
-  fromInteger = FloatLiteral . fromInteger
+-- | A witness for each componentwise operation. The closed shape GADTs
+-- prevent an instance from introducing an unsupported shader representation.
+class FloatValue a where
+  floatShape :: FloatShape a
 
-instance Fractional (Expr local stage Float) where
-  (/) = FloatBinary Float1 DivideF
-  fromRational = FloatLiteral . fromRational
+instance FloatValue Float where floatShape = Float1
+instance FloatValue Vec2 where floatShape = Float2
+instance FloatValue Vec3 where floatShape = Float3
+instance FloatValue Vec4 where floatShape = Float4
+
+-- | Non-scalar float shapes, for operations such as dot products.
+class FloatValue a => VectorValue a where
+  vectorShape :: VectorShape a
+
+instance VectorValue Vec2 where vectorShape = Vector2
+instance VectorValue Vec3 where vectorShape = Vector3
+instance VectorValue Vec4 where vectorShape = Vector4
+
+splat :: forall a local stage. FloatValue a => Expr local stage Float -> Expr local stage a
+splat x = case (floatShape :: FloatShape a) of
+  Float1 -> x
+  Float2 -> MakeVec2 x x
+  Float3 -> MakeVec3 x x x
+  Float4 -> MakeVec4 x x x x
+
+-- Literals broadcast. In particular, 1 is the componentwise identity for (*).
+instance FloatValue a => Num (Expr local stage a) where
+  (+) = FloatBinary floatShape AddF
+  (-) = FloatBinary floatShape SubtractF
+  (*) = FloatBinary floatShape MultiplyF
+  negate = FloatUnary floatShape NegateF
+  abs = FloatUnary floatShape Absolute
+  signum = FloatUnary floatShape SignF
+  fromInteger = splat . FloatLiteral . fromInteger
+
+instance FloatValue a => Fractional (Expr local stage a) where
+  (/) = FloatBinary floatShape DivideF
+  fromRational = splat . FloatLiteral . fromRational
+
+instance FloatValue a => Floating (Expr local stage a) where
+  pi = splat (FloatLiteral pi)
+  exp = FloatUnary floatShape Exp
+  log = FloatUnary floatShape Log
+  sqrt = FloatUnary floatShape Sqrt
+  (**) = FloatBinary floatShape Power
+  sin = FloatUnary floatShape Sin
+  cos = FloatUnary floatShape Cos
+  tan = FloatUnary floatShape Tan
+  asin = FloatUnary floatShape Asin
+  acos = FloatUnary floatShape Acos
+  atan = FloatUnary floatShape Atan
+  sinh = FloatUnary floatShape Sinh
+  cosh = FloatUnary floatShape Cosh
+  tanh = FloatUnary floatShape Tanh
+  asinh = FloatUnary floatShape Asinh
+  acosh = FloatUnary floatShape Acosh
+  atanh = FloatUnary floatShape Atanh
 
 foldCount :: FloatShape a -> LoopLimit -> Expr local stage Word32 -> Expr local stage a
           -> (Expr local stage Word32 -> Expr local stage a -> Expr local stage a) -> Expr local stage a
@@ -241,6 +299,12 @@ vertexBody shader = case shader of
 data FragmentShader
   = FragmentShader (forall local. Expr local 'FragmentStage Vec4)
   | MaskedFragmentShader (forall local. Expr local 'FragmentStage Bool) (forall local. Expr local 'FragmentStage Vec4)
+  -- | Replace window depth on every surviving invocation. The first argument
+  -- is Vulkan window depth, normally clip Z divided by clip W.
+  | DepthFragmentShader (forall local. Expr local 'FragmentStage Float) (forall local. Expr local 'FragmentStage Vec4)
+  -- | As above, with the same discard-on-true convention as 'MaskedFragmentShader'.
+  | MaskedDepthFragmentShader (forall local. Expr local 'FragmentStage Bool)
+      (forall local. Expr local 'FragmentStage Float) (forall local. Expr local 'FragmentStage Vec4)
 
 data VertexResult = VertexResult
   { resultClipPosition :: !Vec4
@@ -253,13 +317,17 @@ data VertexResult = VertexResult
   , resultExtra :: !Vec2
   } deriving (Eq, Show)
 
-fragmentValue :: FragmentShader -> Expr local 'FragmentStage Vec4
-fragmentValue (FragmentShader color) = color
-fragmentValue (MaskedFragmentShader _ color) = color
-
-fragmentMask :: FragmentShader -> Maybe (Expr local 'FragmentStage Bool)
-fragmentMask (FragmentShader _) = Nothing
-fragmentMask (MaskedFragmentShader discard _) = Just discard
+fragmentOutputs :: FragmentShader -> (Maybe (Expr local 'FragmentStage Bool),
+                                    Maybe (Expr local 'FragmentStage Float),
+                                    Expr local 'FragmentStage Vec4)
+fragmentOutputs shader = case shader of
+  FragmentShader color -> (Nothing, Nothing, color)
+  MaskedFragmentShader discard color -> (Just discard, Nothing, color)
+  DepthFragmentShader depth color -> (Nothing, Just (boundedDepth depth), color)
+  MaskedDepthFragmentShader discard depth color -> (Just discard, Just (boundedDepth depth), color)
+  where
+    boundedDepth depth = letExpr depth $ \z ->
+      Select Float1 (Compare EqualF z z) (FloatTernary Float1 Clamp z 0 1) 1
 
 defaultVertexShader :: VertexShader
 defaultVertexShader = VertexShader (Transform (Homogeneous VertexPosition)) VertexUV VertexColor
@@ -319,11 +387,20 @@ evaluateVertexSampled shader textures parameters matrix vertex instanceData = ev
 -- Evaluate the upper-left invocation of a supplied 2x2 fragment quad. Masked
 -- fragments return Nothing; all four samples are available to fine derivatives.
 evaluateFragment :: FragmentShader -> TextureLookup -> UniformLookup -> FragmentQuad -> Maybe Color
-evaluateFragment shader textures parameters quad
-  | any (interpret inputs) (fragmentMask shader) = Nothing
-  | otherwise = Just (vecColor (interpret inputs (fragmentValue shader)))
+evaluateFragment shader textures parameters quad =
+  fst <$> evaluateFragmentWithDepth shader textures parameters quad
+
+-- | Color and depth before fixed-function blending and depth testing. Ordinary
+-- shaders retain the rasterizer's input Z. Explicit depth saturates to [0,1]
+-- and falls back to the far plane for NaN.
+evaluateFragmentWithDepth :: FragmentShader -> TextureLookup -> UniformLookup -> FragmentQuad -> Maybe (Color, Float)
+evaluateFragmentWithDepth shader textures parameters quad
+  | any (interpret inputs) mask = Nothing
+  | otherwise = Just (vecColor (interpret inputs color), interpret inputs depth)
   where
     inputs = FragmentInputs quad TopLeft textures parameters
+    (mask, replacement, color) = fragmentOutputs shader
+    depth = maybe (Component Z4 FragmentCoordinates) id replacement
 
 newtype Evaluated stage a = Evaluated (Inputs stage -> a)
 
@@ -344,8 +421,82 @@ bindEvaluated inputs evaluate = Bound (Evaluated cached)
           BottomLeft -> bottomLeft
           BottomRight -> bottomRight
 
+-- The CPU reference evaluates typed Haskell values, independently of the
+-- SPIR-V graph. Turn shared subexpressions into lazily sampled quad bindings.
+-- Type evidence is checked on lookup. A miss changes only the work performed.
+data Sampled stage where
+  Sampled :: Typeable a => !(StableName (Expr (Evaluated stage) stage a))
+          -> Expr (Evaluated stage) stage a -> Sampled stage
+
+type SampleCache stage = State (IntMap.IntMap [Sampled stage])
+
 interpret :: Inputs stage -> Expr (Evaluated stage) stage a -> a
-interpret inputs expression = case expression of
+interpret inputs expression = interpretPrepared inputs (evalState (prepare inputs expression) IntMap.empty)
+
+prepare :: forall s a. Inputs s -> Expr (Evaluated s) s a -> SampleCache s (Expr (Evaluated s) s a)
+prepare inputs expression = case expression of
+  Homogeneous q -> once (Homogeneous <$> visit q)
+  Transform q -> once (Transform <$> visit q)
+  Derivative axis shape q -> floats shape (Derivative axis shape <$> visit q)
+  SampleTexture q -> once (SampleTexture <$> visit q)
+  SampleAt slot q -> once (SampleAt slot <$> visit q)
+  Multiply a b -> once (Multiply <$> visit a <*> visit b)
+  MakeVec2 a b -> once (MakeVec2 <$> visit a <*> visit b)
+  MakeVec3 a b c -> once (MakeVec3 <$> visit a <*> visit b <*> visit c)
+  MakeVec4 a b c d -> once (MakeVec4 <$> visit a <*> visit b <*> visit c <*> visit d)
+  MakeMat4 a b c d -> once (MakeMat4 <$> visit a <*> visit b <*> visit c <*> visit d)
+  Component channel q -> once (Component channel <$> visit q)
+  FloatUnary shape op q -> floats shape (FloatUnary shape op <$> visit q)
+  FloatBinary shape op a b -> floats shape (FloatBinary shape op <$> visit a <*> visit b)
+  FloatTernary shape op a b c -> floats shape (FloatTernary shape op <$> visit a <*> visit b <*> visit c)
+  ScaleVector shape a b -> floats (vectorFloats shape) (ScaleVector shape <$> visit a <*> visit b)
+  Dot shape a b -> once (Dot shape <$> visit a <*> visit b)
+  Length shape q -> once (Length shape <$> visit q)
+  Normalize shape q -> floats (vectorFloats shape) (Normalize shape <$> visit q)
+  Cross a b -> once (Cross <$> visit a <*> visit b)
+  MatrixVector a b -> once (MatrixVector <$> visit a <*> visit b)
+  Compare op a b -> once (Compare op <$> visit a <*> visit b)
+  BoolBinary op a b -> once (BoolBinary op <$> visit a <*> visit b)
+  BoolNot q -> once (BoolNot <$> visit q)
+  Select shape q a b -> floats shape (Select shape <$> visit q <*> visit a <*> visit b)
+  If shape q a b -> floats shape (If shape <$> visit q <*> visit a <*> visit b)
+  SignedBits q -> once (SignedBits <$> visit q)
+  UnsignedFloat q -> once (UnsignedFloat <$> visit q)
+  CountFromFloat q -> once (CountFromFloat <$> visit q)
+  UnsignedBinary op a b -> once (UnsignedBinary op <$> visit a <*> visit b)
+  LetExpr rhs next -> do
+    prepared <- visit rhs
+    visit (next (bindEvaluated inputs (\scope -> interpretPrepared scope prepared)))
+  FoldCount shape limit count start body ->
+    floats shape (FoldCount shape limit <$> visit count <*> visit start <*> pure body)
+  _ -> pure expression
+  where
+    visit :: forall b. Expr (Evaluated s) s b -> SampleCache s (Expr (Evaluated s) s b)
+    visit = prepare inputs
+    floats :: FloatShape a -> SampleCache s (Expr (Evaluated s) s a) -> SampleCache s (Expr (Evaluated s) s a)
+    floats Float1 = once
+    floats Float2 = once
+    floats Float3 = once
+    floats Float4 = once
+    once :: Typeable a => SampleCache s (Expr (Evaluated s) s a) -> SampleCache s (Expr (Evaluated s) s a)
+    once build = do
+      let name = objectName expression
+          key = hashStableName name
+          find [] = Nothing
+          find (Sampled known (result :: Expr (Evaluated s) s b) : more)
+            | eqStableName known name, Just Refl <- eqT :: Maybe (a :~: b) = Just result
+            | otherwise = find more
+      cached <- gets (find . IntMap.findWithDefault [] key)
+      case cached of
+        Just result -> pure result
+        Nothing -> do
+          prepared <- build
+          let result = bindEvaluated inputs (\scope -> interpretPrepared scope prepared)
+          modify' (IntMap.insertWith (++) key [Sampled name result])
+          pure result
+
+interpretPrepared :: Inputs stage -> Expr (Evaluated stage) stage a -> a
+interpretPrepared inputs expression = case expression of
   VertexPosition -> withVertex inputs $ \(position, _, _, _) _ -> position
   VertexUV -> withVertex inputs $ \(_, uv, _, _) _ -> uv
   VertexColor -> withVertex inputs $ \(_, _, color, _) _ -> colorVec color
@@ -356,8 +507,8 @@ interpret inputs expression = case expression of
   InstanceParameters -> withVertex inputs $ \_ -> maybe zero4 (\(InstanceData _ parameters _ _) -> parameters)
   InstanceColor -> withVertex inputs $ \_ -> maybe (Vec4 1 1 1 1) (\(InstanceData _ _ (r,g,b,a) _) ->
     Vec4 (unorm r) (unorm g) (unorm b) (unorm a))
-  Homogeneous expr -> case interpret inputs expr of Vec3 x y z -> Vec4 x y z 1
-  Transform expr -> case inputs of VertexInputs matrix _ _ _ _ -> transformVec4 matrix (interpret inputs expr)
+  Homogeneous expr -> case interpretPrepared inputs expr of Vec3 x y z -> Vec4 x y z 1
+  Transform expr -> case inputs of VertexInputs matrix _ _ _ _ -> transformVec4 matrix (interpretPrepared inputs expr)
   InterpolatedUV -> sampleUV (fragmentAt inputs)
   InterpolatedColor -> colorVec (sampleColor (fragmentAt inputs))
   InterpolatedPosition -> samplePosition (fragmentAt inputs)
@@ -370,61 +521,61 @@ interpret inputs expression = case expression of
   Derivative axis shape expr -> case inputs of
     FragmentInputs quad lane textures uniforms ->
       let (before, after) = derivativeLanes axis lane
-          at next = interpret (FragmentInputs quad next textures uniforms) expr
+          at next = interpretPrepared (FragmentInputs quad next textures uniforms) expr
       in zipFloat shape (-) (at after) (at before)
-  SampleTexture expr -> interpret inputs (SampleAt Texture0 expr)
-  SampleAt slot expr -> colorVec (texturesFor inputs slot (interpret inputs expr))
-  Multiply first second -> multiply4 (interpret inputs first) (interpret inputs second)
+  SampleTexture expr -> interpretPrepared inputs (SampleAt Texture0 expr)
+  SampleAt slot expr -> colorVec (texturesFor inputs slot (interpretPrepared inputs expr))
+  Multiply first second -> multiply4 (interpretPrepared inputs first) (interpretPrepared inputs second)
   Constant4 literal -> literal
   FloatLiteral literal -> literal
-  MakeVec2 x y -> Vec2 (interpret inputs x) (interpret inputs y)
-  MakeVec3 x y z -> Vec3 (interpret inputs x) (interpret inputs y) (interpret inputs z)
-  MakeVec4 x y z w -> Vec4 (interpret inputs x) (interpret inputs y) (interpret inputs z) (interpret inputs w)
-  MakeMat4 x y z w -> mat4FromColumns (interpret inputs x) (interpret inputs y) (interpret inputs z) (interpret inputs w)
-  Component member expr -> getComponent member (interpret inputs expr)
-  FloatUnary shape op expr -> mapFloat shape (evalUnary op) (interpret inputs expr)
-  FloatBinary shape op lhs rhs -> zipFloat shape (evalBinary op) (interpret inputs lhs) (interpret inputs rhs)
+  MakeVec2 x y -> Vec2 (interpretPrepared inputs x) (interpretPrepared inputs y)
+  MakeVec3 x y z -> Vec3 (interpretPrepared inputs x) (interpretPrepared inputs y) (interpretPrepared inputs z)
+  MakeVec4 x y z w -> Vec4 (interpretPrepared inputs x) (interpretPrepared inputs y) (interpretPrepared inputs z) (interpretPrepared inputs w)
+  MakeMat4 x y z w -> mat4FromColumns (interpretPrepared inputs x) (interpretPrepared inputs y) (interpretPrepared inputs z) (interpretPrepared inputs w)
+  Component member expr -> getComponent member (interpretPrepared inputs expr)
+  FloatUnary shape op expr -> mapFloat shape (evalUnary op) (interpretPrepared inputs expr)
+  FloatBinary shape op lhs rhs -> zipFloat shape (evalBinary op) (interpretPrepared inputs lhs) (interpretPrepared inputs rhs)
   FloatTernary shape op a b c -> zipFloat3 shape (evalTernary op)
-    (interpret inputs a) (interpret inputs b) (interpret inputs c)
-  ScaleVector shape expr scalar -> mapFloat (vectorFloats shape) (* interpret inputs scalar) (interpret inputs expr)
-  Dot shape a b -> dotFloat shape (interpret inputs a) (interpret inputs b)
-  Length shape expr -> let argument = interpret inputs expr in sqrt (dotFloat shape argument argument)
+    (interpretPrepared inputs a) (interpretPrepared inputs b) (interpretPrepared inputs c)
+  ScaleVector shape expr scalar -> mapFloat (vectorFloats shape) (* interpretPrepared inputs scalar) (interpretPrepared inputs expr)
+  Dot shape a b -> dotFloat shape (interpretPrepared inputs a) (interpretPrepared inputs b)
+  Length shape expr -> let argument = interpretPrepared inputs expr in sqrt (dotFloat shape argument argument)
   Normalize shape expr ->
-    let vector = interpret inputs expr
+    let vector = interpretPrepared inputs expr
         magnitude = sqrt (dotFloat shape vector vector)
     in mapFloat (vectorFloats shape) (/ magnitude) vector
   Cross lhs rhs ->
-    let Vec3 ax ay az = interpret inputs lhs
-        Vec3 bx by bz = interpret inputs rhs
+    let Vec3 ax ay az = interpretPrepared inputs lhs
+        Vec3 bx by bz = interpretPrepared inputs rhs
     in Vec3 (ay*bz - az*by) (az*bx - ax*bz) (ax*by - ay*bx)
-  MatrixVector matrix vector -> transformVec4 (interpret inputs matrix) (interpret inputs vector)
-  Compare comparison lhs rhs -> evalCompare comparison (interpret inputs lhs) (interpret inputs rhs)
+  MatrixVector matrix vector -> transformVec4 (interpretPrepared inputs matrix) (interpretPrepared inputs vector)
+  Compare comparison lhs rhs -> evalCompare comparison (interpretPrepared inputs lhs) (interpretPrepared inputs rhs)
   BoolLiteral literal -> literal
-  BoolBinary op lhs rhs -> evalBool op (interpret inputs lhs) (interpret inputs rhs)
-  BoolNot expr -> not (interpret inputs expr)
-  Select _ condition yes no -> interpret inputs (if interpret inputs condition then yes else no)
-  If _ condition yes no -> interpret inputs (if interpret inputs condition then yes else no)
+  BoolBinary op lhs rhs -> evalBool op (interpretPrepared inputs lhs) (interpretPrepared inputs rhs)
+  BoolNot expr -> not (interpretPrepared inputs expr)
+  Select _ condition yes no -> interpretPrepared inputs (if interpretPrepared inputs condition then yes else no)
+  If _ condition yes no -> interpretPrepared inputs (if interpretPrepared inputs condition then yes else no)
   Uniform slot -> case inputs of
     VertexInputs _ _ _ _ uniformValue -> uniformValue slot
     FragmentInputs _ _ _ uniformValue -> uniformValue slot
   UnsignedLiteral literal -> literal
-  SignedBits expr -> fromInteger (truncate (interpret inputs expr))
-  UnsignedFloat expr -> fromIntegral (interpret inputs expr)
+  SignedBits expr -> fromInteger (truncate (interpretPrepared inputs expr))
+  UnsignedFloat expr -> fromIntegral (interpretPrepared inputs expr)
   CountFromFloat expr ->
-    let numeric = interpret inputs expr
+    let numeric = interpretPrepared inputs expr
     in if isNaN numeric || numeric <= 0 then 0 else
          if numeric >= 64 then 64 else truncate numeric
-  UnsignedBinary op lhs rhs -> evalUnsigned op (interpret inputs lhs) (interpret inputs rhs)
+  UnsignedBinary op lhs rhs -> evalUnsigned op (interpretPrepared inputs lhs) (interpretPrepared inputs rhs)
   LetExpr valueExpr continuation ->
-    interpret inputs (continuation (bindEvaluated inputs (\scope -> interpret scope valueExpr)))
+    interpretPrepared inputs (continuation (bindEvaluated inputs (\scope -> interpretPrepared scope valueExpr)))
   Bound (Evaluated result) -> result inputs
   FoldCount _ (LoopLimit bound) requested initial body ->
-    let count = min bound (interpret inputs requested)
+    let count = min bound (interpretPrepared inputs requested)
         step index accumulated
-          | index >= count = interpret inputs accumulated
+          | index >= count = interpretPrepared inputs accumulated
           | otherwise = step (index + 1) $ bindEvaluated inputs $ \scope ->
               interpret scope (body (Bound (Evaluated (const index))) accumulated)
-    in step 0 (bindEvaluated inputs (\scope -> interpret scope initial))
+    in step 0 (bindEvaluated inputs (\scope -> interpretPrepared scope initial))
 
 zero4 :: Vec4
 zero4 = Vec4 0 0 0 0
@@ -523,13 +674,24 @@ evalUnary :: FloatUnaryOp -> Float -> Float
 evalUnary op = case op of
   NegateF -> negate
   Absolute -> abs
+  SignF -> signum
   FloorF -> floorFloat
   Fract -> \x -> x - floorFloat x
   Sin -> sin
   Cos -> cos
+  Tan -> tan
   Asin -> asin
+  Acos -> acos
+  Atan -> atan
+  Sinh -> sinh
+  Cosh -> cosh
+  Tanh -> tanh
+  Asinh -> asinh
+  Acosh -> acosh
+  Atanh -> atanh
   Exp -> exp
   Exp2 -> (2 **)
+  Log -> log
   Sqrt -> sqrt
   InverseSqrt -> recip . sqrt
   where
@@ -574,6 +736,40 @@ type Id = Word32
 
 newtype Emitted a = Emitted Id
 
+-- A swizzle index or GLSL opcode must never alias an expression with that ID.
+data Operand = Use !Id | Immediate !Word32 deriving (Eq, Ord)
+
+-- Exact structural keys, independent of scheduling. The loop variables use
+-- lexical levels so equal bodies in siblings can share their representation
+-- without sharing values across iterations or non-dominating blocks.
+data Node
+  = Apply !Word32 !Id ![Operand]
+  | Conditional !Id !Id !Id !Id
+  | Sequence !Id !Id
+  | Counted !CountedLoop
+  deriving (Eq, Ord)
+
+data CountedLoop = CountedLoop
+  { accumulatorType :: !Id
+  , indexVariable :: !Id
+  , accumulatorVariable :: !Id
+  , countLimit :: !Id
+  , countRequest :: !Id
+  , firstValue :: !Id
+  , iterationBody :: !Id
+  } deriving (Eq, Ord)
+
+data Hint where
+  Hint :: !Word32 -> !(StableName a) -> !Id -> Hint
+
+-- Traversal shortcut only. A stable name can change when a thunk is forced
+-- and hash collisions are legal. Only equality of names at the same lexical
+-- depth permits a hit. Missing every hit yields the same word stream via
+-- exact interning. No global cache, hash or pointer becomes part of a shader.
+{-# NOINLINE objectName #-}
+objectName :: a -> StableName a
+objectName object = seq object (unsafePerformIO (makeStableName object))
+
 data Instruction = Instruction !Word32 ![Word32]
 
 data Section = ImportDecl | Annotation | Global | FunctionBody
@@ -590,26 +786,32 @@ data ModuleState = ModuleState
   , samplerVariables :: ![(TextureSlot, Id)]
   , parameterVariable :: !(Maybe Id)
   , activeBlock :: !Id
+  , constants :: !(Map.Map (Word32, Id, [Word32]) Id)
+  , graphKeys :: !(Map.Map Node Id)
+  , graphNodes :: !(IntMap.IntMap Node)
+  , hints :: !(IntMap.IntMap [Hint])
+  , loopDepth :: !Word32
+  , loopVariables :: !(Map.Map (Word32, Id) Id)
+  , available :: !(IntMap.IntMap Id)
   }
 
 newtype Emit a = Emit (ModuleState -> (a, ModuleState))
 
 instance Functor Emit where
   fmap f (Emit run) = Emit $ \start ->
-    let (a, after) = run start in (f a, after)
+    case run start of (a, after) -> (f a, after)
 
 instance Applicative Emit where
   pure a = Emit (\state -> (a, state))
   Emit runFunction <*> Emit runValue = Emit $ \start ->
-    let (f, middle) = runFunction start
-        (argument, after) = runValue middle
-    in (f argument, after)
+    case runFunction start of
+      (f, middle) -> case runValue middle of
+        (argument, after) -> (f argument, after)
 
 instance Monad Emit where
   Emit run >>= next = Emit $ \start ->
-    let (a, middle) = run start
-        Emit finish = next a
-    in finish middle
+    case run start of
+      (a, middle) -> let Emit finish = next a in seq middle (finish middle)
 
 newId :: Emit Id
 newId = Emit $ \state ->
@@ -618,12 +820,12 @@ newId = Emit $ \state ->
 
 emit :: Section -> Word32 -> [Word32] -> Emit ()
 emit section opcode operands = Emit $ \state ->
-  let instruction = Instruction opcode operands
+  let encoded = Instruction opcode operands
       updated = case section of
-        ImportDecl -> state { extensionImports = instruction : extensionImports state }
-        Annotation -> state { annotations = instruction : annotations state }
-        Global -> state { globals = instruction : globals state }
-        FunctionBody -> state { functionBody = instruction : functionBody state }
+        ImportDecl -> state { extensionImports = encoded : extensionImports state }
+        Annotation -> state { annotations = encoded : annotations state }
+        Global -> state { globals = encoded : globals state }
+        FunctionBody -> state { functionBody = encoded : functionBody state }
   in ((), updated)
 
 requireCapability :: Word32 -> Emit ()
@@ -638,16 +840,170 @@ define opcode operands = do
   pure identifier
 
 declare :: Word32 -> Id -> [Word32] -> Emit Id
-declare opcode resultType operands = do
-  identifier <- newId
-  emit Global opcode (resultType : identifier : operands)
-  pure identifier
+declare opcode resultType operands
+  | opcode == OpVariable = fresh
+  | otherwise = Emit $ \state ->
+      case Map.lookup key (constants state) of
+        Just identifier -> (identifier, state)
+        Nothing -> case fresh of
+          Emit run -> case run state of
+            (identifier, next) -> (identifier, next {constants = Map.insert key identifier (constants next)})
+  where
+    key = (opcode, resultType, operands)
+    fresh = do
+      identifier <- newId
+      emit Global opcode (resultType : identifier : operands)
+      pure identifier
+
+intern :: Node -> Emit Id
+intern node = Emit $ \state ->
+  case Map.lookup node (graphKeys state) of
+    Just identifier -> (identifier, state)
+    Nothing ->
+      let identifier = nextId state
+      in (identifier, state
+        { nextId = identifier + 1
+        , graphKeys = Map.insert node identifier (graphKeys state)
+        , graphNodes = IntMap.insert (fromIntegral identifier) node (graphNodes state)
+        })
 
 value :: Word32 -> Id -> [Word32] -> Emit Id
-value opcode resultType operands = do
+value opcode resultType operands = intern (Apply opcode resultType (map Use operands))
+
+instruction :: Word32 -> Id -> [Word32] -> Emit Id
+instruction opcode resultType operands = do
   identifier <- newId
   emit FunctionBody opcode (resultType : identifier : operands)
   pure identifier
+
+atLoopLevel :: (Id -> Id -> Emit Id) -> Id -> Id -> Emit (Id, Id, Id)
+atLoopLevel body uint resultType = do
+  index <- variableFor uint
+  accumulator <- variableFor resultType
+  Emit $ \state ->
+    let Emit run = body index accumulator
+        depth = loopDepth state
+    in case run state {loopDepth = depth + 1} of
+      (result, next) -> ((index, accumulator, result), next {loopDepth = depth})
+  where
+    variableFor ty = Emit $ \state ->
+      let key = (loopDepth state, ty)
+      in case Map.lookup key (loopVariables state) of
+        Just identifier -> (identifier, state)
+        Nothing ->
+          let identifier = nextId state
+          in (identifier, state
+            { nextId = identifier + 1
+            , loopVariables = Map.insert key identifier (loopVariables state)
+            })
+
+-- Only a dominating result can be read. Immutable snapshots cheaply inherit
+-- the parent's values and roll back everything learned inside a branch.
+inBlock :: Emit a -> Emit a
+inBlock (Emit run) = Emit $ \parent -> case run parent of
+  (result, child) -> (result, child {available = available parent})
+
+remember :: Id -> Id -> Emit ()
+remember node result = Emit $ \state ->
+  ((), state {available = IntMap.insert (fromIntegral node) result (available state)})
+
+-- Only hoist work that must run on both sides. A shared result in a chain
+-- such as if p then f q else g q belongs before the split. A texture lookup
+-- inside only one arm, or a loop with zero iterations, must remain guarded.
+commonInputs :: Id -> Id -> Emit [Id]
+commonInputs yes no = Emit $ \state ->
+  let visit seen node
+        | IntSet.member key seen || IntMap.member key (available state) = seen
+        | otherwise = case IntMap.lookup key (graphNodes state) of
+            Nothing -> seen
+            Just term ->
+              let children = case term of
+                    Apply _ _ operands -> [child | Use child <- operands]
+                    Sequence a b -> [a,b]
+                    Conditional _ condition _ _ -> [condition]
+                    Counted loop -> [countRequest loop, firstValue loop]
+              in Foldable.foldl' visit (IntSet.insert key seen) children
+        where key = fromIntegral node
+      required node = visit IntSet.empty node
+      shared = IntSet.intersection (required yes) (required no)
+  in (map fromIntegral (IntSet.toDescList shared), state)
+
+schedule :: Types -> Id -> Emit Id
+schedule types identifier = Emit $ \state ->
+  let key = fromIntegral identifier in case IntMap.lookup key (available state) of
+    Just result -> (result, state)
+    Nothing -> case IntMap.lookup key (graphNodes state) of
+      Nothing -> (identifier, state) -- module-scope constant or read-only variable
+      Just node ->
+        let Emit run = do
+              result <- generate node
+              remember identifier result
+              pure result
+        in run state
+  where
+    use = schedule types
+    operand (Immediate literal) = pure literal
+    operand (Use node) = use node
+    generate node = case node of
+      Apply opcode ty args -> traverse operand args >>= instruction opcode ty
+      Sequence first second -> use first >> use second
+      Counted loop -> scheduleLoop types loop
+      Conditional ty condition yes no -> do
+        test <- use condition
+        shared <- commonInputs yes no
+        mapM_ use shared
+        whenTrue <- newId
+        whenFalse <- newId
+        merge <- newId
+        let arm start body = inBlock $ do
+              labelBlock start
+              result <- use body
+              predecessor <- currentBlock
+              emit FunctionBody OpBranch [merge]
+              pure [result, predecessor]
+        emit FunctionBody OpSelectionMerge [merge, 0]
+        emit FunctionBody OpBranchConditional [test, whenTrue, whenFalse]
+        a <- arm whenTrue yes
+        b <- arm whenFalse no
+        labelBlock merge
+        instruction OpPhi ty (a ++ b)
+
+scheduleLoop :: Types -> CountedLoop -> Emit Id
+scheduleLoop types loop = do
+  let uint = unsignedType types
+      target = accumulatorType loop
+  count <- schedule types (countRequest loop)
+  initial <- schedule types (firstValue loop)
+  zero <- declare OpConstant uint [0]
+  one <- declare OpConstant uint [1]
+  parent <- currentBlock
+  header <- newId
+  calculate <- newId
+  advance <- newId
+  merge <- newId
+  nextIndex <- newId
+  nextValue <- newId
+  emit FunctionBody OpBranch [header]
+  labelBlock header
+  index <- instruction OpPhi uint [zero, parent, nextIndex, advance]
+  accumulator <- instruction OpPhi target [initial, parent, nextValue, advance]
+  belowLimit <- instruction OpULessThan (boolType types) [index, countLimit loop]
+  belowCount <- instruction OpULessThan (boolType types) [index, count]
+  test <- instruction OpLogicalAnd (boolType types) [belowLimit, belowCount]
+  emit FunctionBody OpLoopMerge [merge, advance, 0]
+  emit FunctionBody OpBranchConditional [test, calculate, merge]
+  labelBlock calculate
+  result <- inBlock $ do
+    remember (indexVariable loop) index
+    remember (accumulatorVariable loop) accumulator
+    schedule types (iterationBody loop)
+  emit FunctionBody OpBranch [advance]
+  labelBlock advance
+  emit FunctionBody OpIAdd [uint, nextIndex, index, one]
+  emit FunctionBody OpCopyObject [target, nextValue, result]
+  emit FunctionBody OpBranch [header]
+  labelBlock merge
+  pure accumulator
 
 data Types = Types
   { voidType :: !Id
@@ -778,9 +1134,14 @@ compileVertex instanced shader = compile stageVertex [] $ \entry -> do
   let env = VertexEnv types (VertexVariables positionIn streams push matrixPtr zero one sampledTy)
   beginFunction types entry
   let store :: Id -> Expr Emitted 'VertexStage a -> Emit ()
-      store destination expression = lower env expression >>= \identifier -> emit FunctionBody OpStore [destination, identifier]
+      store destination expression = do
+        identifier <- lower env expression >>= schedule types
+        emit FunctionBody OpStore [destination, identifier]
   let renderVertex body = case body of
-        VertexLet expression next -> lower env expression >>= \identifier -> renderVertex (next (Bound (Emitted identifier)))
+        VertexLet expression next -> do
+          identifier <- lower env expression
+          _ <- schedule types identifier
+          renderVertex (next (Bound (Emitted identifier)))
         VertexOutputs clip uv color position normal source sourceN extra -> do
           store positionOut clip
           store uvOut uv
@@ -794,7 +1155,7 @@ compileVertex instanced shader = compile stageVertex [] $ \entry -> do
   endFunction
 
 compileFragmentShader :: FragmentShader -> [Word32]
-compileFragmentShader shader = compile stageFragment [originUpperLeft] $ \entry -> do
+compileFragmentShader shader = compile stageFragment modes $ \entry -> do
   types <- declareTypes
   sampledTy <- declareSampledImage types
   uvIn <- location storageInput (vec2Type types) varyingUVLocation
@@ -809,13 +1170,20 @@ compileFragmentShader shader = compile stageFragment [originUpperLeft] $ \entry 
   facing <- variable storageInput (boolType types)
   decorate facing decorateBuiltIn [builtInFrontFacing]
   colorOut <- location storageOutput (vec4Type types) 0
+  depthOut <- traverse (\depth -> do
+    output <- variable storageOutput (floatType types)
+    decorate output decorateBuiltIn [builtInFragDepth]
+    pure (output, depth)) replacement
   let env = FragmentEnv types (FragmentVariables uvIn colorIn positionIn normalIn sourceIn sourceNormalIn extraIn coord facing sampledTy)
   beginFunction types entry
   -- Color computations include explicit derivatives. Finish them while the
   -- derivative group is still intact, then discard masked invocations.
-  color <- lower env (fragmentValue shader)
-  forM_ (fragmentMask shader) $ \mask -> do
-    discard <- lower env mask
+  let result :: Expr Emitted 'FragmentStage a -> Emit Id
+      result expression = lower env expression >>= schedule types
+  color <- result rgba
+  depthValue <- traverse (\(output, depth) -> (,) output <$> result depth) depthOut
+  forM_ discardMask $ \mask -> do
+    discard <- result mask
     hidden <- newId
     visible <- newId
     emit FunctionBody OpSelectionMerge [visible, 0]
@@ -824,7 +1192,11 @@ compileFragmentShader shader = compile stageFragment [originUpperLeft] $ \entry 
     emit FunctionBody OpKill []
     labelBlock visible
   emit FunctionBody OpStore [colorOut, color]
+  forM_ depthValue $ \(output, depth) -> emit FunctionBody OpStore [output, depth]
   endFunction
+  where
+    (discardMask, replacement, rgba) = fragmentOutputs shader
+    modes = originUpperLeft : [depthReplacing | Just _ <- [replacement]]
 
 declareSampledImage :: Types -> Emit Id
 declareSampledImage types = do
@@ -849,7 +1221,24 @@ endFunction :: Emit ()
 endFunction = emit FunctionBody OpReturn [] >> emit FunctionBody OpFunctionEnd []
 
 lower :: forall stage a. Environment stage -> Expr Emitted stage a -> Emit Id
-lower env expr = case expr of
+lower env expr = Emit $ \state ->
+  let name = objectName expr
+      bucket = hashStableName name
+      depth = loopDepth state
+      find [] = Nothing
+      find (Hint level known result : more)
+        | level == depth && eqStableName name known = Just result
+        | otherwise = find more
+  in case find (IntMap.findWithDefault [] bucket (hints state)) of
+    Just result -> (result, state)
+    Nothing ->
+      let Emit run = lowerNode env expr
+      in case run state of
+        (result, next) -> (result, next
+          { hints = IntMap.insertWith (++) bucket [Hint depth name result] (hints next) })
+
+lowerNode :: forall stage a. Environment stage -> Expr Emitted stage a -> Emit Id
+lowerNode env expr = case expr of
   VertexPosition -> case env of
     VertexEnv _ vars -> load (vec3Type types) (vertexPositionId vars)
   VertexUV -> case env of
@@ -912,7 +1301,7 @@ lower env expr = case expr of
     uv <- lower env coords
     sampled <- load sampledTy sampler
     mip <- declare OpConstant (floatType types) [castFloatToWord32 0]
-    value OpImageSampleExplicitLod (vec4Type types) [sampled, uv, imageOperandLod, mip]
+    intern (Apply OpImageSampleExplicitLod (vec4Type types) [Use sampled, Use uv, Immediate imageOperandLod, Use mip])
   Multiply first second -> lower env (FloatBinary Float4 MultiplyF first second)
   Constant4 (Vec4 x y z w) -> do
     scalars <- traverse (declare OpConstant (floatType types) . pure . castFloatToWord32) [x, y, z, w]
@@ -924,20 +1313,31 @@ lower env expr = case expr of
   MakeMat4 x y z w -> construct (mat4Type types) [x, y, z, w]
   Component component exprValue -> do
     vector <- lower env exprValue
-    value OpCompositeExtract (floatType types) [vector, componentIndex component]
+    intern (Apply OpCompositeExtract (floatType types) [Use vector, Immediate (componentIndex component)])
   FloatUnary shape op operand -> do
     argument <- lower env operand
     let ty = floatShapeType types shape
     case op of
       NegateF -> value OpFNegate ty [argument]
       Absolute -> extended ty glslFAbs [argument]
+      SignF -> extended ty 6 [argument]
       FloorF -> extended ty glslFloor [argument]
       Fract -> extended ty glslFract [argument]
       Sin -> extended ty glslSin [argument]
       Cos -> extended ty glslCos [argument]
+      Tan -> extended ty 15 [argument]
       Asin -> extended ty glslAsin [argument]
+      Acos -> extended ty 17 [argument]
+      Atan -> extended ty 18 [argument]
+      Sinh -> extended ty 19 [argument]
+      Cosh -> extended ty 20 [argument]
+      Tanh -> extended ty 21 [argument]
+      Asinh -> extended ty 22 [argument]
+      Acosh -> extended ty 23 [argument]
+      Atanh -> extended ty 24 [argument]
       Exp -> extended ty glslExp [argument]
       Exp2 -> extended ty glslExp2 [argument]
+      Log -> extended ty 28 [argument]
       Sqrt -> extended ty glslSqrt [argument]
       InverseSqrt -> extended ty glslInverseSqrt [argument]
   FloatBinary shape op lhs rhs -> do
@@ -990,21 +1390,9 @@ lower env expr = case expr of
     value OpSelect (floatShapeType types shape) (test : operands)
   If shape condition yes no -> do
     test <- lower env condition
-    whenTrue <- newId
-    whenFalse <- newId
-    merge <- newId
-    emit FunctionBody OpSelectionMerge [merge, 0]
-    emit FunctionBody OpBranchConditional [test, whenTrue, whenFalse]
-    labelBlock whenTrue
     yesValue <- lower env yes
-    yesBlock <- currentBlock
-    emit FunctionBody OpBranch [merge]
-    labelBlock whenFalse
     noValue <- lower env no
-    noBlock <- currentBlock
-    emit FunctionBody OpBranch [merge]
-    labelBlock merge
-    value OpPhi (floatShapeType types shape) [yesValue, yesBlock, noValue, noBlock]
+    intern (Conditional (floatShapeType types shape) test yesValue noValue)
   Uniform (UniformSlot slot) -> do
     parameters <- parameterBlock types
     index <- declare OpConstant (unsignedType types) [slot]
@@ -1032,41 +1420,18 @@ lower env expr = case expr of
                        RightShift -> OpShiftRightLogical) (unsignedType types) arguments
   LetExpr local continuation -> do
     identifier <- lower env local
-    lower env (continuation (Bound (Emitted identifier)))
+    result <- lower env (continuation (Bound (Emitted identifier)))
+    intern (Sequence identifier result)
   Bound (Emitted identifier) -> pure identifier
   FoldCount shape (LoopLimit bound) requested initial body -> do
     let targetType = floatShapeType types shape
     let uint = unsignedType types
     limit <- declare OpConstant uint [bound]
     count <- lower env requested
-    zero <- declare OpConstant uint [0]
-    one <- declare OpConstant uint [1]
     initialValue <- lower env initial
-    parent <- currentBlock
-    loop <- newId
-    calculate <- newId
-    advance <- newId
-    merge <- newId
-    nextIndex <- newId
-    nextValue <- newId
-    emit FunctionBody OpBranch [loop]
-    labelBlock loop
-    index <- value OpPhi uint [zero, parent, nextIndex, advance]
-    accumulator <- value OpPhi targetType [initialValue, parent, nextValue, advance]
-    belowLimit <- value OpULessThan (boolType types) [index, limit]
-    belowCount <- value OpULessThan (boolType types) [index, count]
-    test <- value OpLogicalAnd (boolType types) [belowLimit, belowCount]
-    emit FunctionBody OpLoopMerge [merge, advance, 0]
-    emit FunctionBody OpBranchConditional [test, calculate, merge]
-    labelBlock calculate
-    result <- lower env (body (Bound (Emitted index)) (Bound (Emitted accumulator)))
-    emit FunctionBody OpBranch [advance]
-    labelBlock advance
-    emit FunctionBody OpIAdd [uint, nextIndex, index, one]
-    emit FunctionBody OpCopyObject [targetType, nextValue, result]
-    emit FunctionBody OpBranch [loop]
-    labelBlock merge
-    pure accumulator
+    let lowerBody index current = lower env (body (Bound (Emitted index)) (Bound (Emitted current)))
+    (index, accumulator, result) <- atLoopLevel lowerBody uint targetType
+    intern (Counted (CountedLoop targetType index accumulator limit count initialValue result))
   where
     types = case env of
       VertexEnv t _ -> t
@@ -1074,7 +1439,8 @@ lower env expr = case expr of
     load ty identifier = value OpLoad ty [identifier]
     construct :: Id -> [Expr Emitted stage item] -> Emit Id
     construct ty operands = traverse (lower env) operands >>= value OpCompositeConstruct ty
-    extended ty instruction arguments = value OpExtInst ty (extLibrary types : instruction : arguments)
+    extended ty operation arguments =
+      intern (Apply OpExtInst ty (Use (extLibrary types) : Immediate operation : map Use arguments))
 
 floatShapeType :: Types -> FloatShape a -> Id
 floatShapeType types shape = case shape of
@@ -1123,7 +1489,8 @@ compile stage executionModes makeModule =
       entry <- newId
       makeModule entry
       pure entry
-    (entryPoint, final) = assemble (ModuleState 1 [] [] [] [] [] [] [] [] Nothing 0)
+    (entryPoint, final) = assemble (ModuleState 1 [] [] [] [] [] [] [] [] Nothing 0
+      Map.empty Map.empty IntMap.empty IntMap.empty 0 Map.empty IntMap.empty)
     header = [0x07230203, 0x00010400, 0, nextId final, 0]
     preamble = [Instruction OpCapability [capability] | capability <- capabilityShader : reverse (extraCapabilities final)] ++
       reverse (extensionImports final) ++
@@ -1263,6 +1630,10 @@ stageFragment = 4
 
 originUpperLeft :: Word32
 originUpperLeft = 7
+
+depthReplacing, builtInFragDepth :: Word32
+depthReplacing = 12
+builtInFragDepth = 22
 
 capabilityShader, capabilityDerivativeControl :: Word32
 capabilityShader = 1

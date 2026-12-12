@@ -13,8 +13,11 @@ import Data.Ratio ((%))
 import Foreign.Marshal.Array (allocaArray, peekArray)
 import GameIO.Audio.Mixer
 import GameIO.Audio.PCM
+import GameIO.Audio.Score
 import GameIO.Audio.Types
 import GameIO.Audio.Wav
+import System.Directory (getTemporaryDirectory, removeFile)
+import System.IO (hClose, openBinaryTempFile)
 
 main :: IO ()
 main = do
@@ -22,6 +25,7 @@ main = do
   streamLaw
   transportLaw
   wavLaw
+  scoreLaw
   putStrLn "Audio mixer, scheduling, streams and WAV checks passed"
 
 schedulingLaw :: IO ()
@@ -193,6 +197,48 @@ wav16 channels samples = BL.toStrict $ runPut $ do
       putByteString "data"
       putWord32le (fromIntegral (length samples * 2))
       forM_ samples (putWord16le . fromIntegral)
+
+scoreLaw :: IO ()
+scoreLaw = bracket temporaryPath removeFile $ \path -> do
+  let count = 4100
+      score i = case i of
+        0 -> StereoSample (-2) 2
+        4095 -> StereoSample (0.5/32768) (1.5/32768)
+        4096 -> StereoSample (-1) 1
+        4099 -> StereoSample (-0.75) 0.125
+        _ -> StereoSample 0 0
+      bad i | i == 4097 = StereoSample 0 (0/0)
+            | otherwise = score i
+  whole <- renderStereo 44100 count score
+  block <- renderStereo 44100 5 (score . (+4095))
+  source <- withPCMSamples whole (peekArray (count*2))
+  tailBlock <- withPCMSamples block (peekArray 10)
+  check "score origin and clipped endpoints" (take 2 source == [-1,1])
+  check "score split preserves every Float" (drop 8190 source == tailBlock)
+  writeWave path 44100 count score
+  wav <- loadWav path
+  check "score WAVE layout and size" $
+    pcmSampleRate wav == 44100 && pcmChannels wav == Stereo && pcmFrames wav == count
+  values <- withPCMSamples wav (peekArray (count*2))
+  check "WAVE saturation, ties, absolute frame and short last block" $
+    values == ([-1,32767/32768] ++ replicate 8188 0 ++
+      [0,2/32768,-1,32767/32768,0,0,0,0,-0.75,0.125])
+  badLive <- try (renderStereo 44100 count bad)
+  badFile <- try (writeWave path 44100 count bad)
+  check "same nonfinite sample index after a block boundary" $
+    case badLive of
+      Left (InvalidSample 8195) -> badFile == Left (InvalidSample 8195)
+      _ -> False
+  let oversized = 1073741815
+  invalid <- try (writeWave path 44100 oversized score)
+  check "reject the first count that overflows RIFF size" $
+    invalid == Left (InvalidFrameCount oversized)
+  where
+    temporaryPath = do
+      directory <- getTemporaryDirectory
+      (path, handle) <- openBinaryTempFile directory "score.wav"
+      hClose handle
+      pure path
 
 withMixer :: Int -> (Mixer -> IO a) -> IO a
 withMixer rate = bracket (newMixer rate 8) closeMixer
