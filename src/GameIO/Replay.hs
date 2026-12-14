@@ -13,6 +13,7 @@ module GameIO.Replay
   , emptyTape
   , tapeFromEvents
   , tapeFromApplied
+  , insertApplied
   , tapeRate
   , tapeEvents
   , Live
@@ -23,6 +24,7 @@ module GameIO.Replay
   , liveTape
   , Playback
   , startPlayback
+  , replaceFuture
   , advancePlayback
   , seek
   , Bracket
@@ -43,6 +45,7 @@ module GameIO.Replay
   ) where
 
 import Data.Foldable (toList, traverse_)
+import Data.Foldable qualified as Foldable
 import Data.List (sortOn)
 import Data.Ratio ((%))
 import Data.Sequence (Seq, ViewL (..), (><), (|>))
@@ -119,15 +122,42 @@ tapeFromEvents rate events = do
 -- their supplied application order, including across a serialization round trip.
 tapeFromApplied :: TickRate -> [Applied a] -> Either ReplayError (Tape a)
 tapeFromApplied rate events = do
-  traverse_ validate events
+  traverse_ (validateApplied rate) events
   pure (Tape rate (Seq.fromList (sortOn appliedTick events)))
+
+validateApplied :: TickRate -> Applied a -> Either ReplayError ()
+validateApplied rate event = do
+  earliest <- nominalTick rate (eventTime event)
+  let actual = appliedTick event
+  if actual < earliest
+    then Left (TickBeforeEvent earliest actual)
+    else Right ()
+
+-- | Insert edits into a validated recording. Equal ticks keep the old
+-- entries first, followed by new entries in the order supplied. In
+-- particular, recording one more axis value need not traverse the past.
+insertApplied :: [Applied a] -> Tape a -> Either ReplayError (Tape a)
+insertApplied edits (Tape rate events)
+  | Seq.null events = tapeFromApplied rate edits
+  | otherwise = do
+      traverse_ (validateApplied rate) edits
+      pure (Tape rate (Foldable.foldl' put events edits))
   where
-    validate event = do
-      earliest <- nominalTick rate (eventTime event)
-      let actual = appliedTick event
-      if actual < earliest
-        then Left (TickBeforeEvent earliest actual)
-        else Right ()
+    put prior e = Seq.insertAt (firstAfter (appliedTick e) prior) e prior
+
+-- Binary search over the ordered sequence. The common append path probes
+-- only the last entry. The exclusive upper bound can equal the length.
+firstAfter :: Tick -> Seq (Applied a) -> Int
+firstAfter tick xs
+  | size == 0 || appliedTick (Seq.index xs (size-1)) <= tick = size
+  | otherwise = search 0 (size-1)
+  where
+    size = Seq.length xs
+    search lo hi
+      | lo >= hi = lo
+      | appliedTick (Seq.index xs mid) <= tick = search (mid+1) hi
+      | otherwise = search lo mid
+      where mid = lo + (hi-lo) `div` 2
 
 tapeRate :: Tape a -> TickRate
 tapeRate (Tape rate _) = rate
@@ -201,6 +231,17 @@ data Playback a s = Playback !TickRate !Rational !(Stepped a s)
 
 startPlayback :: Tape a -> s -> Playback a s
 startPlayback (Tape rate events) initial = Playback rate 0 (Stepped 0 initial initial events)
+
+-- | Keep the simulated states, replacing only the inputs after the last
+-- evaluated tick. A fractional sample has already evaluated its upper
+-- neighbour. To apply edits to either side of that bracket, start a new
+-- playback. Different tick rates cannot be spliced.
+replaceFuture :: Tape a -> Playback a s -> Maybe (Playback a s)
+replaceFuture (Tape rate events) (Playback old time world)
+  | rate /= old = Nothing
+  | otherwise =
+      let pending = Seq.drop (firstAfter (steppedTick world) events) events
+      in Just (Playback rate time world {pendingInputs = pending})
 
 -- | Sample in nondecreasing time order. Each required tick is evaluated once.
 -- Fractional times may evaluate the next tick to bracket the requested time.

@@ -5,10 +5,26 @@ the player in Haskell. Run the same scene in a window, photograph a single
 tick from five angles, or follow the depth of a pixel through the renderer.
 
 [**Watch Last Platform**](https://m-simplifier.github.io/haskell-game-io/last-platform-en.html) ·
-[**Windows x64 download**](https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.3.1.0) ·
+[**Windows x64 download**](https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.4.0.0) ·
 [**日本語の技術解説**](https://m-simplifier.github.io/haskell-game-io/implementation.html)
 
-## Sunbreak · 0.3.1.0
+## Gamepads · 0.4.0.0
+
+Try the left stick in **Tidal Glass** to steer, in **Last Platform** to
+move the camera, or in **Sunbreak** to slide the divider. Release the
+controls once after connecting or returning to the window.
+
+[![Gamepad monitor with simulated input. The second player is holding Y and the right trigger while connecting.](site/assets/gamepads.png)](docs/gamepads.md)
+
+Open `gamepads.exe` to see four XInput slots. The white ring shows the
+stick position and the solid dot shows what reaches the game. The orange
+row above is waiting for neutral. The other players can keep playing.
+
+[Read the controls and the 0.3 migration guide](docs/gamepads.md).
+Polling is opt-in. Exhaustive matches on `WindowEvent` and `InputChange`
+need a new case. Existing take files keep the same format.
+
+## Sunbreak
 
 [![The sun catches a train crossing a hillside of observatories at dusk.](site/assets/sunbreak.webp)](https://m-simplifier.github.io/haskell-game-io/en.html#release)
 
@@ -25,7 +41,7 @@ between the two full views. You can also [slide the divider in a browser](https:
   with their original displacement, cutouts and depth tests. Skip blended
   geometry and colour shading in the shadow pass.
 
-These APIs are additive to 0.3.0.0. Try them from a checkout on Windows.
+Try the lighting and line examples from a checkout on Windows.
 
 ```powershell
 cabal run sunbreak -- city.png original.png
@@ -166,7 +182,7 @@ two slots. Keeping the rebuild pattern on the new synchronous path took
 ## What runs where
 
 All application, renderer, binding, shader compiler, DSP, demo geometry and
-score code is Haskell. The implementation calls Win32, Vulkan and WASAPI
+score code is Haskell. The implementation calls Win32, XInput, Vulkan and WASAPI
 directly through the FFI. It emits SPIR-V from typed expressions. Builds
 use the GHC toolchain and its runtime, including generated stubs. Execution
 also needs the operating system and a GPU driver. Packaging, independent
@@ -202,6 +218,7 @@ cabal run sunbreak -- --check
 cabal run visibility-gpu
 cabal run motion-gpu
 cabal run input-native
+cabal run gamepads -- --check
 cabal run studio-native -- test-flight
 cabal run last-platform -- check
 cabal run program-check

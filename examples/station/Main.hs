@@ -20,6 +20,7 @@ import GameIO.Audio.Score (StereoSample (..), renderStereo, writeWave)
 import GameIO.Graphics qualified as G
 import GameIO.Graphics.Compositor qualified as C
 import GameIO.Image qualified as Image
+import GameIO.Input qualified as Pad
 import GameIO.Platform qualified as W
 import GameIO.Platform.Borderless (withBorderlessToggle)
 import GameIO.Platform.Icon (withWindowIcon)
@@ -301,7 +302,9 @@ play settings = do
               C.rehearse compositor extent (picture gallery extent (firstShot scene))
               void (G.drainReports renderer)
               withSound (playSilent settings) $ \source -> do
-                unless (playHidden settings) (W.showWindow window)
+                unless (playHidden settings) $ do
+                  W.showWindow window
+                  W.setGamepadInput window True
                 start <- getMonotonicTimeNSec
                 let first = T.begin start (sceneOrigin scene) (sceneParallax scene)
                       (sceneRain scene) (playVolume settings) (playSilent settings)
@@ -386,7 +389,7 @@ check output = do
   sample <- checkedScore
   let sampleOK i = case sample i of
         StereoSample l r -> all (\v -> not (isNaN v || isInfinite v) && abs v <= 1) [l,r]
-      checks = transportChecks ++ [("finiteStereo", all sampleOK [0 .. Nocturne.scoreFrames-1])]
+      checks = transportChecks ++ gamepadChecks ++ [("finiteStereo", all sampleOK [0 .. Nocturne.scoreFrames-1])]
       result = and (map snd checks)
   emit output [Object [("type", Text "check"), ("ok", Boolean result)
                       ,("checks", Object [(name,Boolean passed) | (name,passed) <- checks])]]
@@ -427,3 +430,61 @@ transportChecks =
     (dragged,_,released) = T.operate extent second [button False 999 0] scrubbed
     (moved,_,_) = T.operate extent (second*2)
       [timed (W.WindowPointerMoved 0 0), timed (W.WindowPointerWheel 0 (-1200) 0 0)] looped
+
+gamepadChecks :: [(String,Bool)]
+gamepadChecks =
+  [ ("padRequiresNeutral", T.playback unarmed == T.Playing && T.playback paused == T.Paused)
+  , ("padFrameAndSecondSeek", T.shotTime (T.shot stepped) == 1426%60
+                            && T.shotTime (T.shot jumped) == 46%60
+                            && T.seekRevision jumped == 2 && T.playback jumped == T.Paused
+                            && T.shotTime (T.shot back) == 95%4)
+  , ("padPhotoAtInputTime", photos == [T.SavePhoto (T.Shot 0 0 0.5)]
+                          && T.shotTime (T.shot photoEnd) == 3%4)
+  , ("padNudgesThenHolds", T.shotTime (T.shot held) == 95%4
+                          && T.shotParallax (T.shot held) > 0.20
+                          && T.shotRain (T.shot held) < 0.40
+                          && T.shot held == T.shot stopped
+                          && abs (T.shotParallax (T.shot centered)) < 0.001)
+  , ("padBounds", T.shotParallax (T.shot limits) == 1 && T.shotRain (T.shot limits) == 0
+                 && T.shotParallax (T.shot reversed) == -1 && T.shotRain (T.shot reversed) == 1)
+  , ("padFocusLoss", T.shot unfocused == T.shot stopped
+                     && T.shot stillUnarmed == T.shot unfocused && T.playback stillUnarmed == T.Paused
+                     && T.playback resumed == T.Playing)
+  , ("padDisconnect", T.shot disconnected == T.shot stopped && T.playback disconnected == T.Paused
+                      && T.playback handedOff == T.Playing)
+  ]
+  where
+    fresh = T.begin 0 (95%4) 0 0.5 0.48 False
+    run = T.operate (800,450)
+    oneSecond = 1000000000
+    quarter = oneSecond `div` 4
+    focus at focused = W.TimedWindowEvent at 0 (W.WindowFocusChanged focused)
+    sample at slot = W.TimedWindowEvent at 0 . Pad.WindowGamepad slot
+    first at = sample at Pad.Pad1 . Just
+    buttons pressed = Pad.padSample pressed (0,0) (0,0) 0 0
+    steer = Pad.padSample [] (32767,0) (0,0) 255 0
+    a = buttons [Pad.PadA]
+    neutral = Pad.neutralSample
+    (unarmed,_,_) = run 0 [focus 0 True, first 0 a] fresh
+    (paused,_,_) = run 0 [first 0 neutral, first 0 a, first 0 a] unarmed
+    (stepped,_,_) = run 0 [first 0 (buttons [Pad.PadA, Pad.PadRight])] paused
+    (jumped,_,_) = run 0 [first 0 (buttons [Pad.PadRB])] stepped
+    (back,_,_) = run 0 [first 0 (buttons [Pad.PadLB]), first 0 (buttons [Pad.PadLeft])] jumped
+    (photoEnd,photos,_) = run oneSecond [first 0 neutral, first quarter (buttons [Pad.PadX])] unarmed
+
+    otherNeutral = sample 0 Pad.Pad2 (Just neutral)
+    (steering,_,_) = run 0 [otherNeutral, first 0 steer] paused
+    (held,_,_) = run quarter [] steering
+    (stopped,_,_) = run oneSecond [first quarter neutral] steering
+    (centered,_,_) = run (2*oneSecond) [first oneSecond (buttons [Pad.PadY])] stopped
+    (limits,_,_) = run (2*oneSecond) [] steering
+    (reversed,_,_) = run (4*oneSecond)
+      [first (2*oneSecond) (Pad.padSample [] (-32768,0) (0,0) 0 255)] limits
+
+    (unfocused,_,_) = run oneSecond [focus quarter False, first quarter neutral, first quarter a] steering
+    (stillUnarmed,_,_) = run oneSecond [focus oneSecond True, first oneSecond a] unfocused
+    (resumed,_,_) = run oneSecond [first oneSecond neutral, first oneSecond a] stillUnarmed
+    (disconnected,_,_) = run oneSecond
+      [sample quarter Pad.Pad2 (Just a), sample quarter Pad.Pad1 Nothing] steering
+    (handedOff,_,_) = run oneSecond
+      [sample oneSecond Pad.Pad2 (Just neutral), sample oneSecond Pad.Pad2 (Just a)] disconnected

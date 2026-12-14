@@ -1,4 +1,4 @@
--- | The game defines physics, shots and keyboard policy. Both the native
+-- | The game defines physics, shots and control policy. Both the native
 -- controls and the offline editor send the same named edits into Studio.
 module Director
   ( Movie, flightDesk, example, lensName, lenses, Frame (..), frames
@@ -12,6 +12,7 @@ import Data.Bifunctor (first)
 import Data.Char (toLower)
 import Data.Foldable qualified as Foldable
 import Data.List.NonEmpty (NonEmpty (..))
+import Data.Map.Strict qualified as Map
 import Data.Ratio ((%))
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
@@ -78,9 +79,11 @@ initial = Pilot neutral launch
 step :: R.Step Command Pilot
 step n events (Pilot state flight) = Pilot next (steer n next flight)
   where
-    next = Foldable.foldl' apply state events
-    apply c (Rudder x) = c {rudder = x}
-    apply c (Lift y) = c {lift = y}
+    next = Foldable.foldl' applyControl state events
+
+applyControl :: Controls -> Command -> Controls
+applyControl c (Rudder x) = c {rudder = x}
+applyControl c (Lift y) = c {lift = y}
 
 data Frame = Frame
   { instant :: !Rational
@@ -106,15 +109,17 @@ view film t bracket = do
 
 data Effect = Quit | Save | Fullscreen deriving (Eq, Show)
 data Drag = Free | Orbiting !Int !Int | Scrubbing deriving (Eq, Show)
+data LensDirection = PreviousLens | NextLens
 
--- The timeline is part of the editor. Editing a simulation track, a cut
--- backwards or a loop invalidates the cursor. A lens switch does not.
+-- Keep the simulated prefix while steering. A backwards cut or an edit
+-- to an already simulated tick needs a fresh cursor.
 data Editor = Editor
   { movie :: !Movie, source :: !Movie, playhead :: !Rational
   , currentFrame :: !Frame, cursor :: !(R.Playback Command Pilot)
   , sampled :: !Rational
   , clock :: !Word64, waiting :: !Bool, focused :: !Bool
-  , held :: !(Set.Set Word32), drag :: !Drag, pointer :: !(Int,Int)
+  , held :: !(Set.Set Word32), pads :: !(Map.Map I.PadSlot I.PadState)
+  , drag :: !Drag, pointer :: !(Int,Int)
   , input :: !I.InputState, revealUntil :: !Word64, savedAt :: !(Maybe Word64)
   , thisEvent :: !Word64, accepted :: [(Word64,S.Cue)]
   }
@@ -125,7 +130,7 @@ begin film t now
   | otherwise = do
       (pair,playback) <- first S.ClockError (R.advancePlayback step t (start film))
       frame <- view film t pair
-      pure (Editor film film t frame playback t now False True Set.empty Free
+      pure (Editor film film t frame playback t now False True Set.empty Map.empty Free
              (-1,-1) I.initialInput (now + 2300000000) Nothing 0 [])
 
 start :: Movie -> R.Playback Command Pilot
@@ -162,20 +167,39 @@ operate :: (Int,Int) -> Word64 -> [I.TimedWindowEvent] -> Editor
 operate size now events e = do
   let (state, changes) = I.reduceInput (input e) events
   (updated, effects) <- foldM apply (e {accepted = []}, []) changes
-  final <- sampleEditor ((advance now updated) {input = state})
+  advanced <- advance now updated
+  final <- sampleEditor advanced {input = state}
   pure (final {accepted = reverse (accepted final)}, reverse effects)
   where
-    apply (current, effects) (I.HostStamp occurrence serial, change) =
-      respond size change (advance (min now occurrence) current {thisEvent = serial}) effects
+    apply (current, effects) (I.HostStamp occurrence serial, change) = do
+      advanced <- advance (min now occurrence) current
+      respond size change advanced {thisEvent = serial} effects
 
-advance :: Word64 -> Editor -> Editor
+advance :: Word64 -> Editor -> Either S.Issue Editor
 advance now e
-  | now <= clock e = e
-  | next > duration = e {clock = now, playhead = next - loops * duration}
-  | otherwise = e {clock = now, playhead = next}
+  | now <= clock e = Right e
+  | next > duration = carryPadSteering e {clock = now, playhead = next - loops * duration}
+  | otherwise = Right e {clock = now, playhead = next}
   where
     next = playhead e + speed e * (toInteger (now - clock e) % 1000000000)
     loops = fromInteger (floor (next / duration))
+
+-- A pad still held across the cut may have no new native sample. Preserve
+-- its steering from the first tick of the new pass, without adding a host edit.
+carryPadSteering :: Editor -> Either S.Issue Editor
+carryPadSteering e
+  | keyControls == liveControls = Right e
+  | null updates = Right e
+  | otherwise = do
+      film <- S.insertCues S.InputOnly updates (movie e)
+      pure e {movie = film, cursor = start film, sampled = 0}
+  where
+    keyControls@(Controls keyX keyY) = flightControls (held e) Map.empty
+    liveControls@(Controls liveX liveY) = flightControls (held e) (pads e)
+    Controls startX startY = Foldable.foldl' applyControl neutral
+      [R.eventValue event | event <- takeWhile ((== 1) . R.appliedTick) (R.tapeEvents (S.takeTape (movie e)))]
+    carried = Controls (if liveX == keyX then startX else liveX) (if liveY == keyY then startY else liveY)
+    updates = controlCues 0 1 (Controls startX startY) carried
 
 sampleEditor :: Editor -> Either S.Issue Editor
 sampleEditor e = do
@@ -189,25 +213,38 @@ respond :: (Int,Int) -> I.InputChange -> Editor -> [Effect] -> Either S.Issue (E
 respond size change e effects = case change of
   I.InputClose -> emit Quit
   I.InputFocus focus -> keep e {focused = focus}
-  I.InputCancel I.FocusLost -> edit (setKeys Set.empty e {drag = Free})
+  I.InputCancel I.FocusLost -> edit (setFlightControls Set.empty Map.empty e {drag = Free})
   I.InputCancel I.PointerCaptureLost -> keep e {drag = Free}
   I.InputKey I.KeyPressed key ->
     let k = I.keyVirtual key
     in case k of
       0x1b -> emit Quit
       0x7a -> emit Fullscreen
-      0x50 -> save
+      0x50 -> save e
       0x20 -> keep (toggle e)
-      0x08 -> keep (restart (source e))
-      0x52 -> keep (restart (movie e))
-      0x09 -> edit (cycleLens e)
+      0x08 -> keep (restart (source e) e)
+      0x52 -> keep (restart (movie e) e)
+      0x09 -> edit (cycleLens NextLens e)
       0x24 -> keep (cut 0)
       0xbc -> keep (cut (playhead e - 1 / fromInteger tickHz))
       0xbe -> keep (cut (playhead e + 1 / fromInteger tickHz))
       0x30 -> edit (adjust e [("hand-yaw","0"),("hand-pitch","0"),("hand-zoom","1"),("lens","chase")])
       _ | k >= 0x31 && k <= 0x35, lens:_ <- drop (fromIntegral k - 0x31) lenses -> edit (select e lens)
-        | otherwise -> edit (setKeys (Set.insert k (held e)) e)
-  I.InputKey I.KeyReleased key -> edit (setKeys (Set.delete (I.keyVirtual key) (held e)) e)
+        | otherwise -> edit (setFlightControls (Set.insert k (held e)) (pads e) e)
+  I.InputKey I.KeyReleased key ->
+    edit (setFlightControls (Set.delete (I.keyVirtual key) (held e)) (pads e) e)
+  I.InputGamepad slot changePad -> do
+    let state = I.padAfter changePad
+        nextPads = if I.padReady state then Map.insert slot state (pads e) else Map.delete slot (pads e)
+        pressed button = I.buttonPressed button changePad
+    flying <- setFlightControls (held e) nextPads e
+    let replaying = if pressed I.PadY then restart (movie flying) flying else flying
+        transport = if pressed I.PadA || pressed I.PadStart then toggle replaying else replaying
+    aimed <- case (pressed I.PadLB, pressed I.PadRB) of
+      (True, False) -> cycleLens PreviousLens transport
+      (False, True) -> cycleLens NextLens transport
+      _ -> Right transport
+    if pressed I.PadX then save aimed else keep aimed
   I.InputPointer x y -> case drag e of
     Free -> keep (reveal e {pointer = (x,y)})
     Scrubbing -> keep (scrub x e {pointer = (x,y)})
@@ -216,7 +253,7 @@ respond size change e effects = case change of
   I.InputButton I.PointerRight True x _ -> keep (scrub x e)
   I.InputButton I.PointerLeft True x y -> case buttonAt size (x,y) of
     Just Transport -> keep (toggle e)
-    Just Shutter -> save
+    Just Shutter -> save e
     Just Timeline -> keep (scrub x e)
     Just (Angle lens) -> edit (select e lens)
     Nothing -> keep (reveal e {drag = Orbiting x y, pointer = (x,y)})
@@ -226,9 +263,9 @@ respond size change e effects = case change of
     emit action = Right (e,action:effects)
     keep editor = Right (editor,effects)
     edit changeEditor = changeEditor >>= keep
-    save = Right (reveal e {savedAt = Just (clock e)},Save:effects)
-    restart film = (reveal e) {movie = film, playhead = 0, waiting = False, held = Set.empty,
-                               cursor = start film, sampled = 0, drag = Free, accepted = []}
+    save editor = Right (reveal editor {savedAt = Just (clock editor)},Save:effects)
+    restart film editor = (reveal editor) {movie = film, playhead = 0, waiting = False, held = Set.empty,
+                                           cursor = start film, sampled = 0, drag = Free, accepted = []}
     toggle editor = reveal editor {waiting = not (waiting editor)}
     cut t = reveal e {playhead = max 0 (min duration t), waiting = True}
     scrub x editor = reveal editor {drag = Scrubbing, playhead = fromInteger tick / fromInteger tickHz}
@@ -240,27 +277,54 @@ respond size change e effects = case change of
 reveal :: Editor -> Editor
 reveal e = e {revealUntil = clock e + 1900000000}
 
-setKeys :: Set.Set Word32 -> Editor -> Either S.Issue Editor
-setKeys keys e
-  | null updates = Right e {held = keys}
+setFlightControls :: Set.Set Word32 -> Map.Map I.PadSlot I.PadState -> Editor -> Either S.Issue Editor
+setFlightControls keys devices e
+  | null updates = Right updatedInputs
   | otherwise = do
-      updated <- record S.InputOnly updates e
-      pure updated {held = keys, cursor = start (movie updated), sampled = 0}
+      updated <- record S.InputOnly updates updatedInputs
+      case R.replaceFuture (S.takeTape (movie updated)) (cursor e) of
+        Just next | nextTick > after (currentFrame e) -> pure updated {cursor = next}
+        _ -> pure updated {cursor = start (movie updated), sampled = 0}
   where
-    updates = concat [axis "rudder" [0x44,0x27] [0x41,0x25], axis "lift" [0x57,0x26] [0x53,0x28]]
-    axis track plus minus
-      | value keys == value (held e) = []
-      | nextTick > floor (duration * fromInteger tickHz) = []
-      | otherwise = [S.Cue (playhead e) track (show (value keys)) (Just nextTick)]
-      where
-        value set = active plus set - active minus set
-        active codes set = fromEnum (any (flip Set.member set) codes)
+    updatedInputs = e {held = keys, pads = devices}
+    updates = controlCues (playhead e) nextTick (flightControls (held e) (pads e)) (flightControls keys devices)
     -- Playback can already have interpolated toward a future state. An
     -- input arriving now may not change either end of that earlier bracket.
     nextTick = max firstOpen (ceiling (playhead e * fromInteger tickHz))
     firstOpen
       | playhead e < instant (currentFrame e) = 1
       | otherwise = after (currentFrame e) + 1
+
+controlCues :: Rational -> R.Tick -> Controls -> Controls -> [S.Cue]
+controlCues time tick (Controls oldX oldY) (Controls nextX nextY) =
+  [S.Cue time name (axisText value) (Just tick)
+  | tick <= floor (duration * fromInteger tickHz)
+  , (name,previous,value) <- [("rudder",oldX,nextX),("lift",oldY,nextY)]
+  , previous /= value]
+  where
+    axisText 0 = "0"
+    axisText 1 = "1"
+    axisText (-1) = "-1"
+    axisText value = show value
+
+flightControls :: Set.Set Word32 -> Map.Map I.PadSlot I.PadState -> Controls
+flightControls keys devices = Controls
+  (axis (active [0x44,0x27]) (active [0x41,0x25]) padX)
+  (axis (active [0x57,0x26]) (active [0x53,0x28]) padY)
+  where
+    active = any (`Set.member` keys)
+    -- Keep both axes from the same lowest-numbered pad with steering input.
+    Controls padX padY = Foldable.foldr choose neutral devices
+    choose state rest
+      | direction == neutral = rest
+      | otherwise = direction
+      where
+        button = flip I.buttonHeld state
+        (x,y) = I.leftStick state
+        direction = Controls (axis (button I.PadRight) (button I.PadLeft) x)
+                             (axis (button I.PadUp) (button I.PadDown) y)
+    axis False False analog = analog
+    axis positive negative _ = fromIntegral (fromEnum positive - fromEnum negative)
 
 record :: S.Scope -> [S.Cue] -> Editor -> Either S.Issue Editor
 record scope cues e = do
@@ -275,10 +339,15 @@ adjust e changes = reveal <$> record S.CameraOnly
 select :: Editor -> Lens -> Either S.Issue Editor
 select e lens = adjust e [("lens",lensName lens)]
 
-cycleLens :: Editor -> Either S.Issue Editor
-cycleLens e = do
+cycleLens :: LensDirection -> Editor -> Either S.Issue Editor
+cycleLens direction e = do
   Rig lens _ _ _ <- rigAt (movie e) (playhead e)
-  select e (if lens == maxBound then minBound else succ lens)
+  let next = case direction of
+        PreviousLens | lens == minBound -> maxBound
+                     | otherwise -> pred lens
+        NextLens | lens == maxBound -> minBound
+                 | otherwise -> succ lens
+  select e next
 
 turn :: Int -> Int -> Editor -> Either S.Issue Editor
 turn dx dy e = do

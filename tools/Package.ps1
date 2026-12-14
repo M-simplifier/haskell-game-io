@@ -171,7 +171,7 @@ if (-not $IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArc
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
 $work = Join-Path $root '.work/package'
 $studioName = 'Haskell-Game-IO-Studio'
-$executables = @('gameio', 'gameio-audio-worker', 'last-platform', 'sunbreak')
+$executables = @('gameio', 'gameio-audio-worker', 'last-platform', 'sunbreak', 'gamepads')
 $licenseRoot = Join-Path $root 'licenses/windows'
 $gmp = Get-Content -Raw -LiteralPath (Join-Path $licenseRoot 'gmp-package.json') | ConvertFrom-Json
 $cabal = (Get-Command cabal.exe -CommandType Application).Source
@@ -262,7 +262,8 @@ logs-dir: .work/package/cabal-logs
 
     $systemDlls = @('advapi32.dll', 'avrt.dll', 'dbghelp.dll', 'dwmapi.dll',
         'gdi32.dll', 'kernel32.dll', 'msvcrt.dll', 'ntdll.dll', 'ole32.dll',
-        'rpcrt4.dll', 'shell32.dll', 'shlwapi.dll', 'user32.dll', 'winmm.dll', 'ws2_32.dll', 'wsock32.dll')
+        'rpcrt4.dll', 'shell32.dll', 'shlwapi.dll', 'user32.dll', 'winmm.dll', 'ws2_32.dll', 'wsock32.dll',
+        'xinput1_4.dll')
     $executableFiles = $executables | ForEach-Object { "$_.exe" }
     $audit = foreach ($file in ($executableFiles + 'libgmp-10.dll')) {
         $path = Join-Path $stage $file

@@ -18,6 +18,7 @@ module GameIO.Input.Event
   ) where
 
 import Data.Word (Word16, Word32, Word64)
+import GameIO.Input.Gamepad (PadSample, PadSlot)
 
 data PointerButton
   = PointerLeft | PointerMiddle | PointerRight | PointerX1 | PointerX2
@@ -48,6 +49,7 @@ data WindowEvent
   | WindowPointerButton !PointerButton !Bool !Int !Int
   | WindowPointerWheel !Int !Int !Int !Int
   | WindowPointerCaptureLost
+  | WindowGamepad !PadSlot !(Maybe PadSample)
   deriving (Eq, Show)
 
 data TimedWindowEvent = TimedWindowEvent

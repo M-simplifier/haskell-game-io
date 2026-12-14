@@ -154,7 +154,7 @@ append scope additions (Take spec@(Desk _ rate end _ tracks) cues tape lenses) =
     _ -> Right ()
   (next, inputs, cameras) <- foldM add (cues, Seq.empty, lenses) additions
   result <- if Seq.null inputs then Right tape else
-    first ClockError (R.tapeFromApplied rate (R.tapeEvents tape ++ toList inputs))
+    first ClockError (R.insertApplied (toList inputs) tape)
   pure (Take spec next result cameras)
   where
     checkName name = unless (Map.member name tracks) (Left (AtLine 0 (UnknownTrack name)))

@@ -1,5 +1,8 @@
 # Window input and simulation ticks
 
+For controllers, see [Gamepad input and the 0.4 event changes](gamepads.md).
+Gamepad samples share this event stream and its receipt clock.
+
 Suppose a player taps a key while the game spends 80 ms rendering. The next
 Win32 pump may dispatch both edges in one pass. The game can recover their
 order and use the message queue times to decide which simulation ticks should

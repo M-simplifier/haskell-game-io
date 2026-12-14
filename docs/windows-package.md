@@ -3,6 +3,10 @@
 Extract the entire Windows x64 ZIP and open the `Haskell-Game-IO-Studio` folder.
 Double-click the executable for the work you want to open.
 
+- **Gamepads** (`gamepads.exe`) shows the buttons, sticks and triggers for
+  four XInput slots. Release all controls after connecting or switching
+  windows. See the [controller guide](https://github.com/M-simplifier/haskell-game-io/blob/v0.4.0.0/docs/gamepads.md)
+  for the controls in each work.
 - **Sunbreak** (`sunbreak.exe`) renders the same hillside with and without
   depth-based lighting. Move the pointer or use the arrow keys to compare
   the two sides. Space shows each view in full. Esc closes the viewer.
@@ -12,11 +16,14 @@ Double-click the executable for the work you want to open.
   railway terminus. Move the pointer to shift your viewpoint. Press Space to
   pause or resume, H to show the controls, and Esc to close.
 
-The works run on a Windows x64 PC with a Vulkan 1.3 driver, dynamic rendering,
+The works run on a Windows x64 PC with XInput 1.4, a Vulkan 1.3 driver, dynamic rendering,
 and D32 depth support. Play mode also needs Win32 presentation and
 surface/swapchain maintenance support (the KHR or EXT variants). Install an
 up-to-date driver from your GPU vendor. The driver normally installs the
 Windows Vulkan loader. [Khronos Vulkan Loader docs](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderApplicationInterface.md)
+
+The monitor reads Consolas or Segoe UI from the Windows Fonts folder.
+It never sends vibration or saves controller data. No controller is required.
 
 Open PowerShell in the extracted folder. To save both Sunbreak prints,
 choose two new filenames. The lit image comes first.
