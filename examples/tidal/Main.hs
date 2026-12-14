@@ -304,7 +304,7 @@ play req film = do
   folder <- traverse (outDir . Just) (output req)
   let (w,h) = size req
       title = "Tidal Glass    |    WASD fly    Drag orbit    Wheel zoom    Right-drag seek    "
-           ++ "Space pause    Tab lens    P save    F11 full screen"
+           ++ "Space pause    Tab lens    P save    F11 full screen    Pad: left stick fly, LB/RB lens, A pause"
       withAudio action' = if mute req then action' (const (pure ())) else Sound.withSound action'
   withAudio $ \publish -> withLog folder $ \logger ->
     P.withDeferredWindow (P.WindowConfig title w h) $ \window ->
@@ -317,7 +317,9 @@ play req film = do
               rehearse req film gallery compositor
               void (G.drainReports renderer)
               progress "  WASD fly    Drag orbit    Space pause    P photo    Esc close"
+              progress "  Pad: Left stick / D-pad fly    LB/RB lens    A/Menu pause    X photo    Y replay"
               P.showWindow window
+              P.setGamepadInput window True
               do
                 now <- getMonotonicTimeNSec
                 editor <- edited (D.begin film (origin req) now)

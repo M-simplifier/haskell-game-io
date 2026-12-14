@@ -72,6 +72,9 @@ help = unlines
   , "  1-5 / Tab / 0    Lens / next / reset camera       , .    Step one tick"
   , "  R / Backspace    Replay / revert  P    Save photo and take"
   , "  F11              Full screen      Esc  Close"
+  , ""
+  , "  Left stick / D-pad   Fly           LB / RB   Previous / next lens"
+  , "  A / Menu             Pause         X / Y     Save photo and take / replay"
   ]
 
 parse :: [String] -> Either Invalid Request

@@ -65,6 +65,7 @@
           <li><a href="#beacon">Light and shadow</a></li>
           <li><a href="#memory">Image lifetime</a></li>
           <li><a href="#sunbreak">Light a city with depth</a></li>
+          <li><a href="#gamepads">Connect a gamepad</a></li>
           <li><a href="#input">Simulation time</a></li>
           <li><a href="#audio">Sound</a></li>
           <li><a href="#ffi">Calling Windows</a></li>
@@ -177,6 +178,19 @@ radius a =
           </figure>
           <div class="sources">
             <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/docs/line-coverage.md">LineCoverage example and measurements</a>
+          </div>
+        </section>
+        <section id="gamepads">
+          <h2>What if A is already down?</h2>
+          <p>Plugging in with A held could confirm a choice by accident. Game IO waits for that player to release all buttons and triggers and centre both sticks. It does the same when you return to the window.</p>
+          <figure class="line-coverage frame">
+            <a href="assets/gamepads.png"><img src="assets/gamepads.png" width="1120" height="624" alt="Four gamepad slots. Player one is steering, two is holding Y and RT while connecting, three is ready and four is offline." loading="lazy"></a>
+            <figcaption>Simulated input in gamepads.exe. A white ring tracks the raw stick position. A solid dot shows the value sent to the game. Player two needs to release Y and RT.</figcaption>
+          </figure>
+          <p>Call <code>setGamepadInput window True</code> to add gamepads to the same timestamped stream as the keyboard. Recorded steering can reproduce the flight without a connected device. A tap entirely between polls can go unseen.</p>
+          <div class="sources">
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.0.0/docs/gamepads.md">Controls and migration from 0.3</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.0.0/examples/Gamepads.hs">Monitor source</a>
           </div>
         </section>
         <section id="input">

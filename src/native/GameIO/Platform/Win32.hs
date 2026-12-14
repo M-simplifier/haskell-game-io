@@ -17,6 +17,7 @@ module GameIO.Platform.Win32
   , pollWindowEvents
   , pollWindowEventsStamped
   , pollWindowEventsObserved
+  , setGamepadInput
   , resizeWindow
   , setWindowMinimumSize
   , setPointerCapture
@@ -41,6 +42,7 @@ import Data.Char (ord)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Foreign hiding (void)
 import GameIO.Input.Event
+import GameIO.Platform.XInput qualified as XInput
 import GHC.Clock (getMonotonicTimeNSec)
 import System.IO.Unsafe (unsafePerformIO)
 
@@ -107,6 +109,7 @@ data Inbox = Inbox
   , inboxClip :: !(IORef (Maybe ClipBounds))
   , inboxVisible :: !(IORef Bool)
   , inboxMinimumSize :: !(IORef (Maybe (Int, Int)))
+  , inboxGamepads :: !(IORef (Maybe XInput.Tracker))
   }
 
 data Window = Window
@@ -152,7 +155,7 @@ openWindow mode config thread pump = mask_ $ do
   let interactive = mode /= OffscreenWindow
   inbox <- Inbox <$> newIORef (EventQueue 0 0 []) <*> newIORef Nothing <*> pure interactive
     <*> newIORef Nothing <*> newIORef Nothing <*> newIORef 0 <*> newIORef Nothing
-    <*> newIORef True <*> newIORef Nothing
+    <*> newIORef True <*> newIORef Nothing <*> newIORef Nothing
   live <- newIORef True
   claimed <- newIORef False
   retained <- newIORef False
@@ -266,6 +269,7 @@ pollWindowEventsObserved window = do
   assertWindowThread window
   allocaBytesAligned msgSize 8 pump
   checkCallback inbox
+  pollGamepads window
   atomicModifyIORef' (inboxEvents inbox) $ \(EventQueue next latest reversed) ->
     (EventQueue next latest [], reverse reversed)
   where
@@ -278,6 +282,40 @@ pollWindowEventsObserved window = do
         when (pending /= 0) (dispatchPosted loop message)
         pure pending
       when (pending /= 0) (pump message)
+
+-- | Opt in once on the window thread. Only a focused interactive window
+-- samples controllers. Repeated calls with the same setting do nothing.
+-- Disabling queues a disconnect for each controller seen by this window.
+setGamepadInput :: Window -> Bool -> IO ()
+setGamepadInput window enabled = mask_ $ do
+  assertWindowThread window
+  let inbox = windowInbox window
+      ref = inboxGamepads inbox
+  current <- readIORef ref
+  case (enabled, current) of
+    (True, Nothing) | inboxInteractive inbox -> writeIORef ref (Just XInput.initial)
+    (False, Just tracker) -> do
+      mapM_ (enqueue inbox Nothing) (XInput.disconnect tracker)
+      writeIORef ref Nothing
+    _ -> pure ()
+
+pollGamepads :: Window -> IO ()
+pollGamepads window = do
+  let inbox = windowInbox window
+      ref = inboxGamepads inbox
+  active <- readIORef ref
+  case active of
+    Nothing -> pure ()
+    Just tracker -> do
+      eligible <- inputEligible inbox (windowHandle window)
+      (next, events) <- if eligible
+        then do
+          now <- getTickCount64
+          XInput.poll XInput.readSlot now tracker
+        else pure (XInput.initial, XInput.disconnect tracker)
+      mask_ $ do
+        mapM_ (enqueue inbox Nothing) events
+        writeIORef ref (Just next)
 
 dispatchPosted :: MessagePump -> Ptr () -> IO ()
 dispatchPosted pump message = do
@@ -353,7 +391,7 @@ pointerMode inbox = fmap (\(PointerLease kind _) -> kind) <$> readIORef (inboxPo
 
 acquirePointer :: Window -> PointerKind -> IO ()
 acquirePointer window kind = do
-  eligible <- pointerEligible inbox hwnd
+  eligible <- inputEligible inbox hwnd
   available <- if eligible && kind == DragPointer then (== nullPtr) <$> getCapture else pure eligible
   when available $ do
     boundary <- readIORef (inboxPointerBoundary inbox)
@@ -363,7 +401,7 @@ acquirePointer window kind = do
           rollback = releasePointerLease inbox hwnd lease
           eligibleAtBoundary = do
             same <- (== boundary) <$> readIORef (inboxPointerBoundary inbox)
-            if same then pointerEligible inbox hwnd else pure False
+            if same then inputEligible inbox hwnd else pure False
       acquired <- (do
         drained <- if raw then discardQueuedRawMotion window else pure True
         when (kind == RelativePointer) (discardObservedMotion inbox)
@@ -387,8 +425,8 @@ acquirePointer window kind = do
     inbox = windowInbox window
     hwnd = windowHandle window
 
-pointerEligible :: Inbox -> Handle -> IO Bool
-pointerEligible inbox hwnd = do
+inputEligible :: Inbox -> Handle -> IO Bool
+inputEligible inbox hwnd = do
   focused <- inputInFocus Nothing inbox
   if not focused then pure False else do
     foreground <- getForegroundWindow
@@ -585,6 +623,7 @@ resumeFocus inbox hwnd emit = when (inboxInteractive inbox) $ do
 leaveFocus :: Inbox -> Handle -> (WindowEvent -> IO ()) -> IO ()
 leaveFocus inbox hwnd emit = do
   focus <- atomicModifyIORef' (inboxFocusSince inbox) (\current -> (Nothing, current))
+  modifyIORef' (inboxGamepads inbox) (fmap (const XInput.initial))
   cancelPointer inbox hwnd emit `finally`
     when (focus /= Nothing) (emit (WindowFocusChanged False))
 

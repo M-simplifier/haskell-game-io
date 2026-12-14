@@ -1,10 +1,11 @@
 cabal-version: 3.0
 name: haskell-game-io
-version: 0.3.1.0
+version: 0.4.0.0
 synopsis: Composable game rendering and deterministic replay in Haskell
 description: Describe a frame as a graph of pure Haskell expressions, compile typed shaders
     to SPIR-V, and see the same simulation on screen or offscreen. Includes native
-    Windows x64 Vulkan, WASAPI audio, Tidal Glass, Last Platform and the Sunbreak viewer.
+    Windows x64 Vulkan, WASAPI audio, XInput gamepads, Tidal Glass, Last Platform
+    and the Sunbreak viewer.
 category: Game
 license: MIT
 license-file: LICENSE
@@ -20,7 +21,8 @@ extra-doc-files: README.md, docs/design-contracts.md, docs/audio-validation.md,
     docs/tidal-glass.csv, site/assets/eclipse.webp, site/assets/platform.webp, site/assets/beacon.webp,
     docs/last-platform.md, docs/last-platform.csv, docs/animation.md, docs/atmosphere.md, docs/lighting.md,
     docs/transparency.md, docs/field.md, docs/frame-pacing.md, docs/geometry.md, docs/program.md,
-    docs/relief.md, docs/line-coverage.md, site/assets/sunbreak.webp, site/assets/line-coverage.png
+    docs/relief.md, docs/line-coverage.md, site/assets/sunbreak.webp, site/assets/line-coverage.png,
+    docs/gamepads.md, site/assets/gamepads.png
 extra-source-files: AGENTS.md, tests/AudioCodecs.hs, tests/AudioNative.hs,
     tests/JpegCheck.hs, tests/ImageCompatibility.hs, tests/image-compatibility-fixtures.py,
     tests/compile-fail/ShaderEscapedBinding.hs, tools/Package.ps1, tools/StationIcon.hs, site/assets/station.ico,
@@ -55,6 +57,7 @@ library core
     GameIO.Image
     GameIO.Input
     GameIO.Input.Event
+    GameIO.Input.Gamepad
     GameIO.Motion
     GameIO.Replay
     GameIO.Studio
@@ -109,6 +112,7 @@ library
     GameIO.Image,
     GameIO.Input,
     GameIO.Input.Event,
+    GameIO.Input.Gamepad,
     GameIO.Motion,
     GameIO.Platform,
     GameIO.Platform.Borderless,
@@ -151,13 +155,14 @@ library graphics
     GameIO.Graphics.Vulkan.Session
     GameIO.Graphics.Vulkan.Telemetry
     GameIO.Platform.Win32
+    GameIO.Platform.XInput
   build-depends:
     bytestring >= 0.11 && < 0.13,
     containers >= 0.6 && < 0.9,
     directory >= 1.3 && < 1.4, filepath >= 1.4 && < 1.6,
     haskell-game-io:core
   if os(windows) && arch(x86_64)
-    extra-libraries: gdi32, kernel32, user32
+    extra-libraries: gdi32, kernel32, user32, xinput1_4
   else
     buildable: False
 
@@ -365,6 +370,13 @@ executable input-native
   main-is: InputNative.hs
   extra-libraries: user32, kernel32
 
+executable gamepads
+  import: checked, native-example
+  hs-source-dirs: examples
+  main-is: Gamepads.hs
+  ghc-options: -optl-mwindows
+  build-depends: directory, filepath
+
 common core-test
   hs-source-dirs: test
   build-depends: bytestring, containers, haskell-game-io:core
@@ -398,6 +410,17 @@ test-suite input-laws
   import: checked, core-test
   type: exitcode-stdio-1.0
   main-is: InputLaws.hs
+
+test-suite gamepad-native
+  import: checked, core-test
+  type: exitcode-stdio-1.0
+  main-is: GamepadNative.hs
+  hs-source-dirs: src/native
+  other-modules: GameIO.Platform.XInput
+  if os(windows) && arch(x86_64)
+    extra-libraries: xinput1_4
+  else
+    buildable: False
 
 test-suite studio-laws
   import: checked, core-test

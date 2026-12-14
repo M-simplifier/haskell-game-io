@@ -8,6 +8,7 @@ module Transport
 import Data.List (find)
 import Data.Ratio ((%))
 import Data.Word (Word64)
+import GameIO.Input qualified as Pad
 import GameIO.Input.Event
   ( KeyMessage (..), PointerButton (..), TimedWindowEvent (..), WindowEvent (..) )
 
@@ -98,6 +99,8 @@ data Transport = Transport
   , updated :: !Word64
   , lastInput :: !Word64
   , pinned :: !Bool
+  , padInput :: !Pad.InputState
+  , activePad :: !(Maybe Pad.PadSlot)
   }
 
 begin :: Word64 -> Rational -> Float -> Float -> Float -> Bool -> Transport
@@ -113,6 +116,8 @@ begin now time parallax rain gain silence = Transport
   , updated = now
   , lastInput = now
   , pinned = False
+  , padInput = Pad.initialInput
+  , activePad = Nothing
   }
 
 panelOpacity :: Panel -> Transport -> Float
@@ -124,18 +129,29 @@ panelOpacity layout state
     isOverPanel = maybe False (`inside` panelBounds layout) (pointer state)
 
 advance :: Word64 -> Transport -> Transport
-advance stamp state = state { shot = next, updated = max stamp (updated state) }
+advance stamp state = state
+  { shot = next, aim = target, updated = now
+  , lastInput = if controlling then now else lastInput state
+  }
   where
+    now = max stamp (updated state)
     dt = elapsedSeconds (updated state) stamp
+    seconds = fromRational dt
     previous = shot state
     time = case playback state of
       Playing -> wrapTime (shotTime previous + dt)
       Paused -> shotTime previous
     old = shotParallax previous
     blend = realToFrac (1 - exp (-10 * fromRational dt :: Double))
+    (pan, rain) = maybe (0,0) (padMotion . Pad.gamepad (padInput state)) (activePad state)
+    controlling = pan /= 0 || rain /= 0
+    target = if pan == 0 then aim state else clampSigned (aim state + pan * seconds)
+    settled = old + blend * (aim state - old)
     next = previous
       { shotTime = time
-      , shotParallax = old + blend * (aim state - old) }
+      , shotParallax = if pan == 0 then settled else clampSigned (settled + (target - aim state))
+      , shotRain = if rain == 0 then shotRain previous else clamp01 (shotRain previous + rain * seconds)
+      }
 
 operate :: (Int,Int) -> Word64 -> [TimedWindowEvent] -> Transport
         -> (Transport, [Effect], Bool)
@@ -145,24 +161,28 @@ operate extent now = go []
     go effects [] state = finish effects state
     go effects (event : rest) state =
       let atEvent = advance (min now (windowEventTimeNSec event)) state
-          (next, effect) = react extent layout (windowEvent event) atEvent
+          (next, effect) = react extent layout event atEvent
       in case effect of
         Just Quit -> finish (Quit : effects) next
         Just action -> go (action : effects) rest next
         Nothing -> go effects rest next
     finish effects state = (advance now state, reverse effects, maybe False (const True) (dragging state))
 
-react :: (Int,Int) -> Panel -> WindowEvent -> Transport -> (Transport, Maybe Effect)
-react (width,_) layout event state = case event of
+react :: (Int,Int) -> Panel -> TimedWindowEvent -> Transport -> (Transport, Maybe Effect)
+react (width,_) layout event state = case windowEvent event of
   CloseRequested -> effect Quit state
-  WindowFocusChanged False -> plain state { pointer = Nothing, dragging = Nothing }
+  WindowFocusChanged True -> plain tracked
+  WindowFocusChanged False -> plain tracked { pointer = Nothing, dragging = Nothing, activePad = Nothing }
+  WindowGamepad _ _ -> case padChanges of
+    [(_, Pad.InputGamepad slot change)] -> reactPad slot change tracked
+    _ -> plain tracked
   WindowPointerCaptureLost -> plain state { dragging = Nothing }
   WindowPointerMoved x y ->
     let moved = touched state { pointer = Just (x,y) }
     in case dragging state of
       Just slider -> plain (slide slider x moved)
       Nothing | inside (x,y) (panelBounds layout) -> plain moved
-              | otherwise -> plain moved { aim = max (-1) (min 1 (camera x)) }
+              | otherwise -> plain moved { aim = clampSigned (camera x) }
   WindowPointerButton PointerLeft isDown x y
     | isDown ->
         let clicked = touched state { pointer = Just (x,y) }
@@ -179,7 +199,8 @@ react (width,_) layout event state = case event of
   where
     plain s = (s, Nothing)
     effect action s = (s, Just action)
-    touched s = s { lastInput = updated s }
+    (input, padChanges) = Pad.reduceInput (padInput state) [event]
+    tracked = state { padInput = input }
     user = touched state
     camera x = 2 * fromIntegral x / fromIntegral (max 1 (width-1)) - 1
     slide label x s = case lookup label (panelControls layout) of
@@ -218,6 +239,45 @@ react (width,_) layout event state = case event of
       122 -> effect Fullscreen user
       _ -> plain state
 
+touched :: Transport -> Transport
+touched state = state { lastInput = updated state }
+
+-- The first controller used owns the scene until it disconnects or the window
+-- loses focus. Track neutral samples on the other slots so any can take over.
+reactPad :: Pad.PadSlot -> Pad.PadChange -> Transport -> (Transport, Maybe Effect)
+reactPad slot edge state
+  | not (Pad.padConnected next), activePad state == Just slot = (state { activePad = Nothing }, Nothing)
+  | Pad.padReady next, maybe True (== slot) (activePad state)
+  , padMotion next /= (0,0) || any (`Pad.buttonPressed` edge) stationButtons =
+      applyPad edge (touched state { activePad = Just slot })
+  | otherwise = (state, Nothing)
+  where
+    next = Pad.padAfter edge
+
+stationButtons :: [Pad.PadButton]
+stationButtons = [Pad.PadA, Pad.PadLeft, Pad.PadRight, Pad.PadLB, Pad.PadRB, Pad.PadX, Pad.PadY]
+
+-- Rates per second. Squaring the stick's magnitude gives finer control around
+-- neutral, while the signed difference of the triggers lets them cancel.
+padMotion :: Pad.PadState -> (Float,Float)
+padMotion pad = (horizontal * abs horizontal, 0.6 * (Pad.rightTrigger pad - Pad.leftTrigger pad))
+  where (horizontal, _) = Pad.leftStick pad
+
+applyPad :: Pad.PadChange -> Transport -> (Transport, Maybe Effect)
+applyPad edge state = (framed, photo)
+  where
+    pressed button = Pad.buttonPressed button edge
+    toggled = if pressed Pad.PadA then togglePlayback state else state
+    moved
+      | pressed Pad.PadLB /= pressed Pad.PadRB =
+          let offset = if pressed Pad.PadRB then 1 else -1
+          in seek (shotTime (shot toggled) + offset) toggled { playback = Paused, dragging = Nothing }
+      | pressed Pad.PadLeft /= pressed Pad.PadRight =
+          step (pressed Pad.PadRight) toggled { dragging = Nothing }
+      | otherwise = toggled
+    framed = if pressed Pad.PadY then moved { aim = 0 } else moved
+    photo = if pressed Pad.PadX then Just (SavePhoto (shot framed)) else Nothing
+
 togglePlayback :: Transport -> Transport
 togglePlayback state = state
   { playback = case playback state of Playing -> Paused; Paused -> Playing
@@ -253,3 +313,6 @@ changeRain delta state = setRain (shotRain (shot state) + delta) state
 
 clamp01 :: Float -> Float
 clamp01 = max 0 . min 1
+
+clampSigned :: Float -> Float
+clampSigned = max (-1) . min 1

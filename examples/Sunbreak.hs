@@ -16,6 +16,7 @@ import GameIO.Graphics.Screen
 import GameIO.Graphics.Shader
 import GameIO.Graphics.Surface qualified as S
 import GameIO.Image (encodePng, rgbaImage)
+import GameIO.Input qualified as I
 import GameIO.Platform qualified as W
 import System.Directory (doesPathExist, makeAbsolute)
 import System.Environment (getArgs)
@@ -345,23 +346,26 @@ viewer check = open (W.WindowConfig title 1152 648) $ \window ->
                 sy = max 1 (16 * fromIntegral h / (9 * fromIntegral w))
                 width = sx / fromIntegral w
         if check then checkViewer window r frame else do
+          W.setGamepadInput window True
           W.showWindow window
-          let loop previous split = do
-                events <- W.pollWindowEvents window
+          let loop previous split input = do
+                events <- W.pollWindowEventsStamped window
                 size@(w,h) <- W.windowFramebufferSize window
-                let next = List.foldl' (adjust size) split events
-                unless (any close events) $
-                  if w <= 0 || h <= 0 then threadDelay 30000 >> loop Nothing split
-                  else if previous == Just (size,next) && null events
-                    then threadDelay 12000 >> loop previous next
+                let (state,changes) = I.reduceInput input events
+                    next = List.foldl' (adjust size) split (map snd changes)
+                    again p = loop p next state
+                unless (any (close . W.windowEvent) events) $
+                  if w <= 0 || h <= 0 then threadDelay 30000 >> again Nothing
+                  else if previous == Just (size,next)
+                    then threadDelay 12000 >> again previous
                     else do
                       status <- renderFrame r (frame size next)
-                      if status == FramePresented then loop (Just (size,next)) next
-                        else threadDelay 16000 >> loop Nothing next
-          loop Nothing 0.35
+                      if status == FramePresented then again (Just (size,next))
+                        else threadDelay 16000 >> again Nothing
+          loop Nothing 0.35 I.initialInput
   where
     open = if check then W.withWindowVisibility False else W.withDeferredWindow
-    title = "Sunbreak    Move to compare    |    Space for full views    |    Esc to close"
+    title = "Sunbreak    Move to compare    |    Space or A for full views    |    Esc to close"
     close W.CloseRequested = True
     close (W.WindowKeyChanged k) = W.keyDown k && W.keyVirtual k == 27
     close _ = False
@@ -369,16 +373,24 @@ viewer check = open (W.WindowConfig title 1152 648) $ \window ->
 horizontalScale :: (Int,Int) -> Float
 horizontalScale (w,h) = max 1 (9 * fromIntegral w / (16 * fromIntegral (max 1 h)))
 
-adjust :: (Int,Int) -> Float -> W.WindowEvent -> Float
+adjust :: (Int,Int) -> Float -> I.InputChange -> Float
 adjust size@(w,_) split event = case event of
-  W.WindowPointerMoved x _ -> bound (0.5 + horizontalScale size * ((fromIntegral x+0.5)/fromIntegral (max 1 w) - 0.5))
-  W.WindowKeyChanged k | W.keyDown k -> case W.keyVirtual k of
-    32 | not (W.keyRepeated k) -> if split == 0 then 1 else 0
+  I.InputPointer x _ -> bound (0.5 + horizontalScale size * ((fromIntegral x+0.5)/fromIntegral (max 1 w) - 0.5))
+  I.InputKey edge k | edge /= I.KeyReleased -> case W.keyVirtual k of
+    32 | edge == I.KeyPressed -> toggle
     37 -> bound (split - 0.025)
     39 -> bound (split + 0.025)
     _ -> split
+  I.InputGamepad _ change
+    | I.buttonPressed I.PadA change -> toggle
+    | I.buttonPressed I.PadLeft change -> bound (split - 0.025)
+    | I.buttonPressed I.PadRight change -> bound (split + 0.025)
+    | let x = fst (I.leftStick (I.padAfter change))
+    , x /= 0 && x /= fst (I.leftStick (I.padBefore change)) -> bound (0.5 + 0.5*x)
   _ -> split
-  where bound = max 0 . min 1
+  where
+    bound = max 0 . min 1
+    toggle = if split == 0 then 1 else 0
 
 wipe :: TextureSlot -> TextureSlot -> UniformSlot -> FragmentShader
 wipe a b settings = FragmentShader $
@@ -398,10 +410,18 @@ wipe a b settings = FragmentShader $
 checkViewer :: W.Window -> Renderer -> ((Int,Int) -> Float -> Frame) -> IO ()
 checkViewer window r frame = do
   let size = (320,180)
-      space = W.WindowKeyChanged (W.KeyMessage 32 0 False True False)
+      space = I.InputKey I.KeyPressed (W.KeyMessage 32 0 False True False)
       lit = adjust size 0.5 space
       plain = adjust size lit space
-      mid = adjust size plain (W.WindowPointerMoved 159 0)
+      mid = adjust size plain (I.InputPointer 159 0)
+      sample = I.WindowGamepad I.Pad1 . Just
+      press = sample (I.padSample [I.PadA] (0,0) (0,0) 0 0)
+      events = zipWith (\n e -> I.TimedWindowEvent n n e) [0..]
+        [I.WindowFocusChanged True,press,sample I.neutralSample,press,press,
+         sample (I.padSample [] (32767,0) (0,0) 0 0),I.WindowGamepad I.Pad1 Nothing]
+      (_,changes) = I.reduceInput I.initialInput events
+  unless (scanl (adjust size) 0.5 (map snd changes) == [0.5,0.5,0.5,0.5,0,1,1])
+    (fail "Sunbreak pad comparison")
   unless (lit == 0 && plain == 1 && abs (mid-0.5) < 0.002) (fail "Sunbreak controls")
   bracket (createRenderTarget r RGBA8 320 180) (destroyRenderTarget r) $ \target -> do
     let photo split = pixelRGBA8 <$> renderOffscreenReadback r [RenderPass target (frame size split)] target

@@ -65,6 +65,7 @@
           <li><a href="#beacon">光と影を動かす</a></li>
           <li><a href="#memory">画像を再利用する</a></li>
           <li><a href="#sunbreak">深度で夕景を描く</a></li>
+          <li><a href="#gamepads">パッドをつなぐ</a></li>
           <li><a href="#input">時刻を決める</a></li>
           <li><a href="#audio">音の位置を決める</a></li>
           <li><a href="#ffi">Windows を呼ぶ</a></li>
@@ -177,6 +178,19 @@ radius a =
           </figure>
           <div class="sources">
             <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/docs/line-coverage.md">LineCoverage の実装例と測定条件</a>
+          </div>
+        </section>
+        <section id="gamepads">
+          <h2>接続した瞬間に決定しないために</h2>
+          <p>ゲームを開くときに A を押していたら、そのまま選択肢を決定してしまうでしょうか。Game IO はボタン、トリガー、スティックが一度すべて中立に戻るまで、その人の操作を待ちます。別のウィンドウから戻ったときも同じです。</p>
+          <figure class="line-coverage frame">
+            <a href="assets/gamepads.png"><img src="assets/gamepads.png" width="1120" height="624" alt="ゲームパッド4台の入力例。1台目は操舵中、2台目は Y と右トリガーが押されたままで中立待ち、3台目は操作可能、4台目は未接続。" loading="lazy"></a>
+            <figcaption>合成入力で描いた gamepads.exe の画面。白い輪はスティックの生の位置、塗りつぶした点はゲームが受け取る位置です。2台目は Y と RT を離すと READY に変わります。</figcaption>
+          </figure>
+          <p><code>setGamepadInput window True</code> で、キーボードと同じ時刻付きの入力列にゲームパッドが加わります。記録した操舵を再生すれば、手元にパッドがなくても飛行をたどれます。ポーリングの間に押して離した操作は拾えないことがあります。</p>
+          <div class="sources">
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.0.0/docs/gamepads.md">操作表と 0.3 からの移行例</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.0.0/examples/Gamepads.hs">モニターの実装</a>
           </div>
         </section>
         <section id="input">

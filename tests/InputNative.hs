@@ -25,6 +25,7 @@ main = withWindowVisibility False config $ \first ->
       showWindow first
       mapM_ inactive [firstHandle, secondHandle, deferredHandle]
       mapM_ cannotCapture [first, second, deferred]
+      mapM_ inactiveGamepads [first, second, deferred]
       rightThread first
 
       postClose firstHandle
@@ -124,12 +125,26 @@ cannotCapture window = do
   setPointerVisible window False
   check "inactive windows cannot acquire the pointer" (not (relative || drag))
 
+inactiveGamepads :: Window -> IO ()
+inactiveGamepads window = do
+  setGamepadInput window True
+  setGamepadInput window True
+  events <- pollWindowEvents window
+  setGamepadInput window False
+  cancelled <- pollWindowEvents window
+  check "hidden windows neither receive nor cancel foreground gamepads"
+    (null [() | WindowGamepad{} <- events ++ cancelled])
+
 rightThread :: Window -> IO ()
 rightThread window = do
   result <- newEmptyMVar
   _ <- forkIO (try (pollWindowEventsObserved window) >>= putMVar result)
   checked <- takeMVar result
   check "polling remains bound to the Win32 owner thread" (checked == Left WrongWindowThread)
+  padResult <- newEmptyMVar
+  _ <- forkIO (try (setGamepadInput window True) >>= putMVar padResult)
+  padChecked <- takeMVar padResult
+  check "gamepad opt-in belongs to the owner thread" (padChecked == Left WrongWindowThread)
 
 check :: String -> Bool -> IO ()
 check problem ok = unless ok (fail problem)

@@ -174,4 +174,6 @@ help = unlines
   , "Bench defaults to two seconds. Frame sequences default to 30 fps (1–120)."
   , "Move the pointer to reveal controls. Drag the track to scrub."
   , "Space play/pause, Left/Right step, wheel rain, P photo, M mute, F11 full screen."
+  , "Gamepad: A play/pause, D-pad Left/Right step a frame, LB/RB jump a second."
+  , "Left stick look, LT/RT decrease/increase rain, X photo, Y center the view."
   ]

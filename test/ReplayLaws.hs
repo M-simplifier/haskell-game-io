@@ -16,11 +16,42 @@ main = do
   orderedWindowEdges rate
   queuedWindowInput rate
   liveRecording rate
+  editRecording rate
   sampling rate
   turningFlight rate
   partitionLaw
   audioBoundaries rate
   putStrLn "Replay laws passed"
+
+editRecording :: TickRate -> IO ()
+editRecording rate = do
+  let a = tickTime rate 1
+      b = tickTime rate 2
+      c = tickTime rate 3
+      original = [Applied a 1 'a', Applied a 2 'b', Applied b 2 'c', Applied 0 4 'd']
+      edits = [Applied c 3 'e',Applied 0 2 'f',Applied a 1 'g',Applied b 2 'h',Applied 0 7 'i']
+      step _ inputs history = history ++ inputs
+  base <- success (tapeFromApplied rate original)
+  changed <- success (insertApplied edits base)
+  check "equal-tick edits follow existing input even with earlier timestamps"
+    (map eventValue (tapeEvents changed) == "agbcfhedi")
+  let entries = [Applied 0 (1 + (n*37) `mod` 19) n | n <- [1..200]]
+  expected <- success (tapeFromApplied rate entries)
+  forM_ [0..length entries] $ \i -> do
+    let (left,right) = splitAt i entries
+    prefix <- success (tapeFromApplied rate left)
+    check "incremental insertion agrees with a full import" (insertApplied right prefix == Right expected)
+  expectError "no partial insert on invalid timestamp" (TickBeforeEvent 3 2)
+    (insertApplied (edits ++ [Applied c 2 'x']) base)
+  (_,cursor) <- success (advancePlayback step (a/2) (startPlayback base ""))
+  updated <- maybe (die "matching rates") pure (replaceFuture changed cursor)
+  (bracket,_) <- success (advancePlayback step (tickTime rate 7) updated)
+  check "an interpolated tick is closed, later inputs change" (afterState bracket == "abcfhedi")
+  check "the original cursor still owns its pending events"
+    (fmap (afterState . fst) (advancePlayback step (tickTime rate 7) cursor) == Right "abcd")
+  other <- success (mkTickRate 30)
+  check "cannot splice incompatible rates"
+    (case replaceFuture (emptyTape other) cursor of Nothing -> True; Just _ -> False)
 
 check :: String -> Bool -> IO ()
 check label holds = unless holds (die ("Failed: " ++ label))

@@ -1,6 +1,6 @@
 module Main (main) where
 
-import Control.Monad (unless)
+import Control.Monad (forM_, unless)
 import Data.List qualified as List
 import Data.Ratio ((%))
 import Data.Word (Word64)
@@ -14,7 +14,87 @@ main = do
   focusRecovery
   pointerIntervals
   pointerBurst
-  putStrLn "Input clocks, fixed-tick placement, focus recovery and pointer intervals passed."
+  gamepadIntervals
+  calibration
+  putStrLn "Input clocks, fixed-tick placement, focus recovery, gamepads and pointer intervals passed."
+
+gamepadIntervals :: IO ()
+gamepadIntervals = do
+  let held = padSample [PadA,PadLB] (16000,0) (0,0) 0 0
+      sample slot = WindowGamepad slot . Just
+      connect slot = sample slot neutralSample
+      moving = sample Pad1 held
+      focus = WindowFocusChanged True
+      lose = WindowFocusChanged False
+      events = stamp
+        [ moving, focus, moving, moving, connect Pad1, moving, moving
+        , connect Pad2, sample Pad2 held, WindowGamepad Pad1 Nothing
+        , moving, lose, connect Pad1, focus, moving, connect Pad1, moving, connect Pad1 ]
+      (final, logbook) = reduceInput initialInput events
+      first = [(serial,c) | (HostStamp _ serial,InputGamepad Pad1 c) <- logbook]
+      visits = [(n,padConnected s,padReady s,buttonHeld PadA s)
+               | (n,c) <- first, let s = padAfter c]
+      (two, _) = reduceInput initialInput (take 10 events)
+      (lost, _) = reduceInput initialInput (take 13 events)
+  check "connect held, neutral, press, unplug, replug and refocus"
+    (visits == [(2,True,False,False),(4,True,True,False),(5,True,True,True)
+               ,(9,False,False,False),(10,True,False,False),(14,True,False,False)
+               ,(15,True,True,False),(16,True,True,True),(17,True,True,False)])
+  check "loss cancels controls without a false button release"
+    ([i | (i,c) <- first, buttonPressed PadA c] == [5,16]
+      && [i | (i,c) <- first, buttonReleased PadLB c] == [17]
+      && gamepad two Pad1 == noPad && buttonHeld PadA (gamepad two Pad2)
+      && all ((== noPad) . gamepad lost) [Pad1 .. Pad4])
+  forM_ [0..length events] $ \n -> do
+    let (a,b) = splitAt n events
+        (state,earlier) = reduceInput initialInput a
+        (end,later) = reduceInput state b
+    check "splitting a batch preserves every change and every slot"
+      (end == final && earlier ++ later == logbook)
+  let timed = zipWith (\n e -> e {windowEventTimeNSec = milliseconds n}) [0..] events
+      step _ inputs (s,seen) =
+        let (next,changes) = reduceInput s inputs in (next,seen ++ changes)
+  rate <- success (Replay.mkTickRate 100)
+  batch <- success (traverse (Replay.windowEventSince 0) timed)
+  live <- success (Replay.advanceLive step (2%100) batch (Replay.startLive rate (initialInput,[])))
+  replayed <- success (Replay.seek step (Replay.liveTape live) (initialInput,[]) (2%100))
+  check "same-tick pad edges survive recording and playback"
+    (Replay.afterState replayed == reduceInput initialInput timed
+      && Replay.afterState replayed == Replay.afterState (Replay.liveBracket live))
+
+calibration :: IO ()
+calibration = do
+  let threshold = padSample [] (7849,0) (0,-8689) 30 30
+      (ready,_) = stepPad noPad (Just threshold)
+      readPad = fst . stepPad ready . Just
+      justOutside = padSample [] (7850,0) (0,-8690) 31 255
+      beyond = readPad justOutside
+      full = readPad (padSample [] (-32768,32767) (0,-32768) 255 0)
+      (x,y) = leftStick full
+      near a b = abs (a-b) < (0.000001 :: Float)
+  check "inclusive radial and trigger boundaries"
+    (padReady ready && leftStick ready == (0,0) && rightStick ready == (0,0)
+      && leftTrigger ready == 0 && rightTrigger ready == 0
+      && fst (leftStick beyond) > 0 && snd (rightStick beyond) < 0
+      && near (leftTrigger beyond) (1/225) && rightTrigger beyond == 1)
+  check "full diagonal keeps heading and unit length without signed overflow"
+    (near (x*x + y*y) 1 && x < 0 && y > 0 && rightStick full == (0,-1))
+  check "invalid calibration never divides by zero"
+    (all (== Nothing) [deadZones 32767 0 0,deadZones 0 65535 0,deadZones 0 0 255])
+  tuned <- maybe (fail "custom dead zones") pure (deadZones 8000 9000 32)
+  let (custom,_) = reduceInputWithDeadZones tuned initialInput
+        (stamp [WindowFocusChanged True,WindowGamepad Pad4 (Just justOutside)])
+  check "custom zones govern arming as well as movement"
+    (not (padReady (gamepad custom Pad4))
+      && padReady (fst (stepPadWith tuned noPad (Just justOutside {sampleRightTrigger = 0}))))
+  forM_ [Pad1 .. Pad4] $ \slot ->
+    forM_ [minBound..maxBound] $ \button -> do
+      let samples = stamp [WindowFocusChanged True, WindowGamepad slot (Just neutralSample)
+                          ,WindowGamepad slot (Just (padSample [button] (0,0) (0,0) 0 0))]
+          (s,cs) = reduceInput initialInput samples
+      check "one press, one slot, one button"
+        ([(p,b) | p <- [Pad1 .. Pad4], b <- [minBound..maxBound], buttonHeld b (gamepad s p)]
+           == [(slot,button)] && length cs == 3)
 
 clockProjection :: IO ()
 clockProjection = do

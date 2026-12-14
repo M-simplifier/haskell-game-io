@@ -22,6 +22,7 @@ module GameIO.Platform
   , pollWindowEvents
   , pollWindowEventsStamped
   , pollWindowEventsObserved
+  , setGamepadInput
   , resizeWindow
   , setWindowMinimumSize
   , setPointerCapture
