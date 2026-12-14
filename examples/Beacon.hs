@@ -8,6 +8,7 @@ import qualified Data.ByteString as BS
 import Data.ByteString.Builder (toLazyByteString)
 import qualified Data.ByteString.Lazy as Lazy
 import Data.Fixed (mod')
+import Data.Maybe (maybeToList)
 import Data.Word (Word32)
 import GameIO.Graphics
 import GameIO.Graphics.Compositor
@@ -298,7 +299,7 @@ picture size@(w,h) (Cameras camera lightVP eye) filters mesh paint lamps =
       reduced k = (1+div (w-1) k, 1+div (h-1) k)
       Vec3 sx sy sz = sun
       clear = Color 0 0 0 1
-      cast = Frame clear [WorldDraw mesh Nothing lightVP] []
+      cast = Frame clear (maybeToList (shadowCaster (WorldDraw mesh Nothing lightVP))) []
       draw depth =
         let inputs = Lighting eye (Vec4 sx sy sz 0) lightVP depth lamps
         in Frame clear [programDraw paint mesh camera inputs] []

@@ -64,6 +64,7 @@
           <li><a href="#shaders">光の縁を描く</a></li>
           <li><a href="#beacon">光と影を動かす</a></li>
           <li><a href="#memory">画像を再利用する</a></li>
+          <li><a href="#sunbreak">深度で夕景を描く</a></li>
           <li><a href="#input">時刻を決める</a></li>
           <li><a href="#audio">音の位置を決める</a></li>
           <li><a href="#ffi">Windows を呼ぶ</a></li>
@@ -148,6 +149,35 @@ radius a =
           <p>最後に読んだ後なら、同じ寸法と形式の画像に場所を譲れます。この例では、反射用は縦横が半分、にじみ用は4分の1。使う時期は重なりませんが、大きさが違うので保存先を共有しません。</p>
           <p>これは一枚をどう描くかの計画です。送信した仕事がいつ終わったかは GPU に確かめます。Haskell の関数が戻っても、GC がオブジェクトを回収しても、それだけでは GPU の仕事や画面への表示が終わったとは言えません。</p>
           <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/renderer.md">描画負荷の比較</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/native/GameIO/Graphics/Compositor.hs">Compositor.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/src/native/GameIO/Graphics/Vulkan/Lifetime.hs">Lifetime.hs</a></div>
+        </section>
+        <section id="sunbreak">
+          <h2>深度で夕景に光を足す</h2>
+          <p>Sunbreak では街を描いたときの色と深度を、次のパスで <code>GameIO.Graphics.Relief</code> に渡します。建物と地面の境目を暗くし、遠い屋根ほど霞ませます。画面上で光源へ向かう経路に空が多いほど、光の筋が強く出ます。</p>
+          <p><code>relief</code> に元の描画と同じ透視投影の設定を渡し、ブルームや表示色への変換の手前に置きます。色を別のパスで処理する場合は <code>reliefFrame</code> にその色と元の深度を渡せます。</p>
+          <div class="shell">
+            <div class="shell-label"><span>PowerShell</span><button type="button" data-copy aria-live="polite" hidden>コピー</button></div>
+            <pre><code>cabal run sunbreak -- city.png original.png</code></pre>
+            <p>同じカメラで、Relief をかけた画像と元の画像を保存します。</p>
+          </div>
+          <div class="sources">
+            <a href="./#release">夕景を見比べる</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/examples/Sunbreak.hs">Sunbreak.hs</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/docs/relief.md">Relief の組み込み方</a>
+          </div>
+          <h3 id="shadow-casters">光源から見た深度を描く</h3>
+          <p>影を作るときは、光源の視点で組み直した <code>WorldDraw</code> のリストを使います。<code>worldWritesDepth</code> で深度を書く描画を選べます。<code>shadowCaster</code> は元の頂点処理と切り抜きを使い、色の書き込みを省きます。</p>
+          <div class="sources">
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/docs/renderer.md#replay-a-list-from-the-light">影用パスの実装例</a>
+          </div>
+          <h3 id="line-coverage">画素より細い光の線を描く</h3>
+          <p>針金ほど細い光の線は、視点が少し動くだけで画素の中心から外れ、途切れて見えます。<code>GameIO.Graphics.LineCoverage</code> は線が画素を覆う割合で光の強さを調整します。<code>cabal run line-coverage-check</code> で視点を振ったときの光量を測れます。</p>
+          <figure class="line-coverage frame">
+            <a href="assets/line-coverage.png"><img src="assets/line-coverage.png" width="756" height="206" alt="同じ発光線を3つの方法で描いた比較。中央の輪と放射線がつながって見えます。" loading="lazy"></a>
+            <figcaption>左から、画素の中心で判定、画素の被覆率で調整、縦横2倍の解像度で描いて縮小。</figcaption>
+          </figure>
+          <div class="sources">
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/docs/line-coverage.md">LineCoverage の実装例と測定条件</a>
+          </div>
         </section>
         <section id="input">
           <h2>カメラを替えても、飛ぶ位置は変わらない</h2>

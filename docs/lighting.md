@@ -183,7 +183,8 @@ In [Beacon.hs](../examples/Beacon.hs), follow one mesh through the picture.
 
 1. `clock` builds the metal grille, leaving gaps between the marks.
    `G.combine` joins it to the sculpture and the floor. The first draw in
-   `picture` sees this mesh from the sun. The second sees it from the
+   `picture` sees this mesh from the sun. [`shadowCaster`](renderer.md#replay-a-list-from-the-light)
+   keeps depth and skips colour writes. The second sees it from the
    camera and samples `depthOf Shadow`. Remove `clock phase` from `parts`
    to let the sun through. The rabbit still casts its own shadow.
    A partial clock can mean the grille crosses the near plane of the

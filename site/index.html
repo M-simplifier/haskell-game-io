@@ -35,7 +35,10 @@
   <main id="main" tabindex="-1">
     <div class="intro wrap">
       <h1><img src="assets/wordmark.svg" alt="Haskell Game IO" width="994" height="104"></h1>
-      <p>描画も音も Haskell で書ける、Windows 向けゲーム開発ライブラリ。</p>
+      <div>
+        <p>描画も音も Haskell で書ける、Windows 向けゲーム開発ライブラリ。</p>
+        <a class="release-link" href="#release"><span>v0.3.1.0</span> 新しい夕景を見比べる <span aria-hidden="true">↓</span></a>
+      </div>
     </div>
     <a class="new-reel wrap" href="last-platform.html">
       <img src="assets/platform.webp" alt="ホームで向かい合う女性と、窓の奥の青い影。" width="1152" height="648" fetchpriority="high">
@@ -171,6 +174,26 @@
       </section>
     </div>
 
+    <section class="release wrap" id="release" aria-labelledby="release-title">
+      <div class="release-copy">
+        <a class="label out" href="https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.3.1.0">v0.3.1.0</a>
+        <h2 id="release-title" lang="en">Sunbreak</h2>
+        <p>夕暮れの街を列車が渡ります。色と深度を使う新しい描画処理を重ねると、遠い屋根に霞がかかり、塔の縁から光が差します。</p>
+        <a class="ink-link" href="implementation.html#sunbreak">光、影、細い線の実装を見る <span aria-hidden="true">→</span></a>
+      </div>
+      <figure class="sunbreak">
+        <div class="sunbreak-image">
+          <img src="assets/sunbreak.webp" width="1600" height="900" alt="夕日の街を渡る列車。遠くの屋根は紫に霞み、塔の縁から街に斜めの光が差しています。" loading="lazy">
+          <img class="sunbreak-plain" src="assets/sunbreak-plain.webp" width="1600" height="900" alt="" loading="lazy" hidden>
+          <input type="range" min="0" max="100" value="50" aria-label="左側に表示する処理前の画像の割合" hidden>
+        </div>
+        <figcaption>
+          <a href="assets/sunbreak-plain.webp">処理前の画像</a>
+          <a href="assets/sunbreak.webp">処理後の画像</a>
+        </figcaption>
+      </figure>
+    </section>
+
     <section class="benchmark wrap" id="evidence">
       <div class="section-index label"><span>03</span> 測定</div>
       <div class="measurement">
@@ -186,10 +209,11 @@
       <div class="section-index label"><span>04</span> 試してみる</div>
       <div class="get">
         <h2>自分で飛ぶ。</h2>
-        <p>Windows x64 用の ZIP を展開します。<code>gameio.exe</code> で空を飛べます。<code>last-platform.exe</code> を開くと、駅のホームで雨量と視点を変えられます。</p>
+        <p>Windows x64 用の ZIP を展開します。<code>gameio.exe</code> で空を飛べます。<code>last-platform.exe</code> を開くと、駅のホームで雨量と視点を変えられます。<code>sunbreak.exe</code> では夕景を見ながら、マウスで比較の境目を動かせます。</p>
         <div class="downloads">
-          <a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.3.0.0/Haskell-Game-IO-Studio-0.3.0.0-Windows-x64.zip">Windows x64 <span>ZIP ↓</span></a>
+          <a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.3.1.0/Haskell-Game-IO-Studio-0.3.1.0-Windows-x64.zip">Windows x64 <span>ZIP ↓</span></a>
           <a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.2.0.0/Tidal-Glass-1080p.mp4">映像を保存 <span>MP4 ↓</span></a>
+          <a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.3.1.0/haskell-game-io-0.3.1.0.tar.gz">ソースコード <span>TAR.GZ ↓</span></a>
         </div>
         <figure class="frame live-studio">
           <a href="assets/studio.webp"><img src="assets/studio.webp" width="1280" height="720" alt="Windows 版で視点を動かしたところ。カメラと時刻を選ぶ操作パネルが画面下に並びます。" loading="lazy"></a>
@@ -200,7 +224,7 @@
         <p>Windows x64 の PC に Git、GHC、Cabal を用意し、PowerShell で実行してください。</p>
         <div class="shell">
           <div class="shell-label"><span>PowerShell</span><button type="button" data-copy aria-live="polite" hidden>コピー</button></div>
-          <pre><code>git clone https://github.com/M-simplifier/haskell-game-io.git
+          <pre><code>git clone --branch v0.3.1.0 https://github.com/M-simplifier/haskell-game-io.git
 cd haskell-game-io
 cabal run gameio -- play</code></pre>
         </div>

@@ -130,20 +130,26 @@ data PipelineMode = WorldDepth | WorldAlpha | WorldAdditive | OverlayBlend | Ove
                   | WorldDepthLessOrEqual
   deriving (Eq, Ord, Show)
 
+-- Select a pipeline with colour writes masked off for a depth replay.
+data ColourOutput = WriteColour | KeepColour deriving (Eq, Enum)
+
+pipelineWritesDepth :: PipelineMode -> Bool
+pipelineWritesDepth mode = mode == WorldDepth || mode == WorldDepthLessOrEqual
+
 data VertexInput = MeshVertices | InstancedCorners deriving (Eq, Enum)
 
 createPipelines :: Scope -> Session -> Bindings -> Word32 -> IO Pipelines
 createPipelines scope session bindings format =
   withShaderStages session vertexWords fragmentWords $ \stages ->
     Pipelines
-      <$> own scope (createPipeline session bindings format stages WorldDepth MeshVertices) (destroyPipeline session)
-      <*> own scope (createPipeline session bindings format stages OverlayBlend MeshVertices) (destroyPipeline session)
+      <$> own scope (createPipeline session bindings format stages WorldDepth MeshVertices WriteColour) (destroyPipeline session)
+      <*> own scope (createPipeline session bindings format stages OverlayBlend MeshVertices WriteColour) (destroyPipeline session)
 
 createMaterialPipeline :: Scope -> Session -> Bindings -> Word32 -> PipelineMode -> VertexInput
-                       -> [Word32] -> [Word32] -> IO VkPipeline
-createMaterialPipeline scope session bindings format mode vertexInput vertex fragment =
+                       -> ColourOutput -> [Word32] -> [Word32] -> IO VkPipeline
+createMaterialPipeline scope session bindings format mode vertexInput colour vertex fragment =
   withShaderStages session vertex fragment $ \stages ->
-    own scope (createPipeline session bindings format stages mode vertexInput) (destroyPipeline session)
+    own scope (createPipeline session bindings format stages mode vertexInput colour) (destroyPipeline session)
 
 destroyPipeline :: Session -> VkPipeline -> IO ()
 destroyPipeline session pipeline = vkDestroyPipeline (sessionFns session) (sessionDevice session) pipeline nullPtr
@@ -173,8 +179,8 @@ withShader session shaderWords = bracket create destroy
           newHandle "vkCreateShaderModule" (vkCreateShaderModule fns device shaderInfo nullPtr)
     destroy shader = vkDestroyShaderModule fns device shader nullPtr
 
-createPipeline :: Session -> Bindings -> Word32 -> Ptr () -> PipelineMode -> VertexInput -> IO VkPipeline
-createPipeline session bindings colorFormat stages mode vertexInput =
+createPipeline :: Session -> Bindings -> Word32 -> Ptr () -> PipelineMode -> VertexInput -> ColourOutput -> IO VkPipeline
+createPipeline session bindings colorFormat stages mode vertexInput colour =
   with colorFormat $ \formats ->
     withInfo VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO
       [U32 0, U32 1, pointer formats, U32 VK_FORMAT_D32_SFLOAT, U32 VK_FORMAT_UNDEFINED] $ \rendering ->
@@ -186,7 +192,7 @@ createPipeline session bindings colorFormat stages mode vertexInput =
                   withRasterizer $ \raster ->
                     withMultisample $ \multisample ->
                       withDepth mode $ \depth ->
-                        withBlend mode $ \blend ->
+                        withBlend mode colour $ \blend ->
                           withArray [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR] $ \states ->
                             withInfo VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO
                               [U32 0, U32 2, pointer states] $ \dynamic ->
@@ -259,18 +265,21 @@ withDepth mode = withInfo VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_
   ]
   where
     enabled = if mode `elem` [WorldDepth, WorldDepthLessOrEqual, WorldAlpha, WorldAdditive] then 1 else 0
-    writeDepth = if mode `elem` [WorldDepth, WorldDepthLessOrEqual] then 1 else 0
+    writeDepth = if pipelineWritesDepth mode then 1 else 0
     comparison = if mode == WorldDepthLessOrEqual then VK_COMPARE_OP_LESS_OR_EQUAL else VK_COMPARE_OP_LESS
 
-withBlend :: PipelineMode -> (Ptr () -> IO a) -> IO a
-withBlend mode use = withStruct (structure
+withBlend :: PipelineMode -> ColourOutput -> (Ptr () -> IO a) -> IO a
+withBlend mode output use = withStruct (structure
   [ U32 enabled, U32 VK_BLEND_FACTOR_SRC_ALPHA, U32 destinationFactor, U32 VK_BLEND_OP_ADD
   , U32 VK_BLEND_FACTOR_ONE, U32 destinationFactor, U32 VK_BLEND_OP_ADD
-  , U32 (VK_COLOR_COMPONENT_R_BIT .|. VK_COLOR_COMPONENT_G_BIT .|. VK_COLOR_COMPONENT_B_BIT .|. VK_COLOR_COMPONENT_A_BIT)
+  , U32 colourMask
   ]) $ \attachment ->
     withInfo VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO
       [U32 0, U32 0, U32 0, U32 1, pointer attachment, floats [0, 0, 0, 0]] use
   where
+    colourMask = case output of
+      WriteColour -> VK_COLOR_COMPONENT_R_BIT .|. VK_COLOR_COMPONENT_G_BIT .|. VK_COLOR_COMPONENT_B_BIT .|. VK_COLOR_COMPONENT_A_BIT
+      KeepColour -> 0
     enabled = if mode `elem` [OverlayBlend, WorldAlpha, WorldAdditive] then 1 else 0
     destinationFactor = if mode == WorldAdditive then VK_BLEND_FACTOR_ONE else VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
 

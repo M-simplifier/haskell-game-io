@@ -3,6 +3,9 @@
 Extract the entire Windows x64 ZIP and open the `Haskell-Game-IO-Studio` folder.
 Double-click the executable for the work you want to open.
 
+- **Sunbreak** (`sunbreak.exe`) renders the same hillside with and without
+  depth-based lighting. Move the pointer or use the arrow keys to compare
+  the two sides. Space shows each view in full. Esc closes the viewer.
 - **Tidal Glass: Studio** (`gameio.exe`) opens in flight mode. Fly with WASD
   or the arrow keys, drag to orbit the camera, and press Esc to close.
 - **Last Platform** (`last-platform.exe`) plays a 24-second scene at a rainy
@@ -15,7 +18,14 @@ surface/swapchain maintenance support (the KHR or EXT variants). Install an
 up-to-date driver from your GPU vendor. The driver normally installs the
 Windows Vulkan loader. [Khronos Vulkan Loader docs](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderApplicationInterface.md)
 
-Open PowerShell in the extracted folder to run Tidal Glass commands.
+Open PowerShell in the extracted folder. To save both Sunbreak prints,
+choose two new filenames. The lit image comes first.
+
+~~~powershell
+Start-Process -Wait -FilePath .\sunbreak.exe -ArgumentList 'city.png', 'original.png'
+~~~
+
+To check Tidal Glass or save a still, run these commands.
 
 ~~~powershell
 .\gameio.exe help
@@ -65,14 +75,14 @@ before using it to package a release.
 
 ## Replace or rebuild the GNU MP DLL
 
-All three executables use GNU MP 6.3.0 (MSYS2 MINGW64 package revision 2) through
+All four executables use GNU MP 6.3.0 (MSYS2 MINGW64 package revision 2) through
 `libgmp-10.dll`, distributed under the GNU Lesser General Public License
 version 3 or later. You may modify the library and reverse engineer the
 combined work to debug those modifications. The package includes the GNU
 GPL and LGPL license texts under `licenses/runtime/`. [GNU MP copying conditions](https://gmplib.org/manual/Copying.html)
 
-Close both works and any running audio worker. Replace `libgmp-10.dll` beside
-the executables with an interface-compatible x64 DLL, then start either work.
+Close all three works and any running audio worker. Replace `libgmp-10.dll` beside
+the executables with an interface-compatible x64 DLL, then start a work.
 Preserve the DLL name and GMP 6.3.0 exports, with 64-bit limbs and zero nail
 bits. Restore the original DLL to restore the original runtime.
 
@@ -90,7 +100,7 @@ MINGW_ARCH=mingw64 makepkg-mingw -s
 
 Take `mingw64/bin/libgmp-10.dll` from the resulting x64 binary package.
 
-The Game IO code and the two included works use the project's MIT license in
+The Game IO code and the three included works use the project's MIT license in
 `LICENSE`.
 The Haskell libraries and RTS, MinGW-w64 runtime, LLVM compiler runtime and
 libffi retain their original terms. The GMP binary's notices also include

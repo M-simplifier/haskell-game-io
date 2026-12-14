@@ -226,6 +226,20 @@ function installPlayer(feature) {
 const feature = document.querySelector(".feature");
 if (feature) installPlayer(feature);
 
+const sunbreak = document.querySelector(".sunbreak-image");
+if (sunbreak) {
+  const divider = sunbreak.querySelector("input");
+  const before = sunbreak.querySelector(".sunbreak-plain");
+  function compare() {
+    const amount = divider.value + "%";
+    sunbreak.style.setProperty("--sunbreak-cut", amount);
+    divider.setAttribute("aria-valuetext", t("処理前の画像 " + amount, amount + " before Relief"));
+  }
+  compare();
+  divider.addEventListener("input", compare);
+  before.hidden = divider.hidden = false;
+}
+
 const plates = document.querySelector(".plates");
 if (plates) {
   const links = plates.querySelectorAll("[data-plate]");

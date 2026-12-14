@@ -16,6 +16,7 @@ module GameIO.Graphics
   , RenderPass(..)
   , TextureFilter(..)
   , WorldDraw(WorldDraw, WorldDrawWith, WorldMeshes, WorldMeshesWith, WorldInstances, WorldStream, WorldGenerate, WorldField)
+  , worldWritesDepth, shadowCaster
   , OverlayBatch(..)
   , ClipRect(..)
   , Frame(Frame, FrameWithBackground, frameClear, frameWorld, frameOverlay)
@@ -74,12 +75,13 @@ import qualified Data.Foldable as Foldable
 import qualified Data.IntMap.Strict as IntMap
 import Data.IORef
 import Data.List.NonEmpty (NonEmpty(..))
-import Data.Maybe (maybeToList)
+import Data.Maybe (isJust, maybeToList)
 import Data.Unique (Unique, newUnique)
 import Foreign
 import GameIO.Graphics.Plan
 import GameIO.Graphics.Shader
-  ( FragmentShader, TextureSlot, VertexShader, compileFragmentShader, compileVertexShader, compileInstancedVertexShader
+  ( FragmentShader(..), defaultVertexShader, defaultFragmentShader, TextureSlot, VertexShader
+  , compileFragmentShader, compileVertexShader, compileInstancedVertexShader
   , textureSlotIndex, uniformBytes, uniformSlots
   )
 import GameIO.Graphics.Vulkan.Flight
@@ -119,6 +121,42 @@ pattern WorldGenerate template count generate program inputs matrix <-
       GeneratedWorld template count generate (writeGenerated count generate) program inputs matrix
 
 {-# COMPLETE WorldDraw, WorldDrawWith, WorldMeshes, WorldMeshesWith, WorldInstances, WorldStream, WorldGenerate, WorldField #-}
+
+-- | Classify a draw by its pipeline and whether its geometry is explicitly
+-- empty. Resource and geometry validation, clipping, discard and depth
+-- testing still take place when rendering.
+worldWritesDepth :: WorldDraw -> Bool
+worldWritesDepth = isJust . shadowCaster
+
+-- | Replay just the depth of a draw. Reuse the original vertex program,
+-- discard condition, explicit depth and comparison. Skip blended draws
+-- and empty streams. Apply any camera change before this transformation.
+-- User shader bindings are retained because vertex and coverage expressions
+-- may sample them. Simple textured meshes no longer sample colour.
+--
+-- Materials in the result borrow their original resources. Keep the
+-- originals alive until submission. No new user-owned handles are created.
+shadowCaster :: WorldDraw -> Maybe WorldDraw
+shadowCaster draw = case draw of
+  WorldDraw mesh _ m -> Just (WorldDrawWith mesh MeshCaster empty m)
+  WorldMeshes meshes _ m -> Just (WorldMeshesWith meshes MeshCaster empty m)
+  WorldDrawWith mesh p inputs m -> (\q -> WorldDrawWith mesh q inputs m) <$> caster p
+  WorldMeshesWith meshes p inputs m -> (\q -> WorldMeshesWith meshes q inputs m) <$> caster p
+  WorldInstances t xs p inputs m -> (\q -> WorldInstances t xs q inputs m) <$> caster p
+  WorldStream _ [] _ _ _ -> Nothing
+  WorldStream t xs p inputs m -> (\q -> WorldStream t xs q inputs m) <$> caster p
+  GeneratedWorld _ 0 _ _ _ _ _ -> Nothing
+  GeneratedWorld t n f write p inputs m ->
+    (\q -> GeneratedWorld t n f write q inputs m) <$> caster p
+  WorldField mesh n p inputs m
+    | instanceCountValue n == 0 -> Nothing
+    | otherwise -> (\q -> WorldField mesh n q inputs m) <$> caster p
+  where
+    empty = ShaderInputs [] []
+    caster MeshCaster = Just MeshCaster
+    caster (Material mode _ resource)
+      | pipelineWritesDepth mode = Just (Material mode KeepColour resource)
+      | otherwise = Nothing
 
 data ClipRect = ClipRect !Int !Int !Int !Int deriving (Eq, Show)
 
@@ -183,7 +221,8 @@ newtype Mesh = Mesh (Resource ResidentMesh)
 newtype InstanceTemplate = InstanceTemplate (Resource ResidentVertexStream)
 newtype Instances = Instances (Resource ResidentVertexStream)
 newtype RenderTarget = RenderTarget (Resource ResidentTarget)
-newtype Material = Material (Resource ResidentMaterial)
+data Material = Material !PipelineMode !ColourOutput !(Resource ResidentMaterial)
+              | MeshCaster
 
 data Texture
   = UploadedTexture !(Resource ResidentTexture)
@@ -201,10 +240,10 @@ data ResidentTarget = ResidentTarget
   }
 
 data ResidentMaterial = ResidentMaterial
-  { residentMode :: !PipelineMode
-  , residentVertexWords :: ![Word32]
+  { residentVertexWords :: ![Word32]
   , residentInstancedWords :: [Word32]
   , residentFragmentWords :: ![Word32]
+  , residentCoverageWords :: [Word32]
   , residentMaterialPipelines :: !(IORef (IntMap.IntMap VkPipeline))
   , residentMaterialScope :: !Scope
   }
@@ -230,6 +269,7 @@ data Renderer = Renderer
   , rendererBindings :: !Bindings
   , rendererScope :: !Scope
   , rendererPipelines :: !(IORef (IntMap.IntMap Pipelines))
+  , rendererCaster :: ResidentMaterial
   , rendererWhite :: !ResidentTexture
   , rendererUploads :: !VkCommandBuffer
   , rendererQueue :: !FlightQueue
@@ -264,7 +304,8 @@ openRenderer scope destination session = do
     VK_FORMAT_R8G8B8A8_UNORM 1 1 (BS.replicate 4 255))
     (destroyResidentTexture session bindings)
   Renderer destination <$> newUnique <*> newIORef Healthy <*> pure session <*> pure bindings
-    <*> pure scope <*> newIORef IntMap.empty <*> pure white <*> pure uploads
+    <*> pure scope <*> newIORef IntMap.empty
+    <*> newResident scope defaultVertexShader defaultFragmentShader <*> pure white <*> pure uploads
     <*> newFlightQueue scope session bindings <*> newIORef Nothing <*> newIORef False
     <*> newIORef IntMap.empty <*> newIORef 0
 
@@ -457,29 +498,58 @@ renderTargetTexture = ColorTargetTexture
 renderTargetDepth :: RenderTarget -> Texture
 renderTargetDepth = DepthTargetTexture
 
+-- A depth replay retains the coverage part of the fragment program even
+-- when the colour expression would have been much more expensive.
+coverage :: FragmentShader -> FragmentShader
+coverage fragment = case fragment of
+  FragmentShader _ -> FragmentShader 0
+  MaskedFragmentShader discard _ -> MaskedFragmentShader discard 0
+  DepthFragmentShader z _ -> DepthFragmentShader z 0
+  MaskedDepthFragmentShader discard z _ -> MaskedDepthFragmentShader discard z 0
+
+newResident :: Scope -> VertexShader -> FragmentShader -> IO ResidentMaterial
+newResident scope vertex fragment =
+  -- Drop the colour expression from the replay closure now, but compile
+  -- the variant only on the first actual shadow pass.
+  let !replay = coverage fragment
+  in ResidentMaterial (compileVertexShader vertex) (compileInstancedVertexShader vertex)
+       (compileFragmentShader fragment) (compileFragmentShader replay)
+       <$> newIORef IntMap.empty <*> pure scope
+
 createMaterial :: Renderer -> MaterialConfig -> IO Material
 createMaterial renderer (MaterialConfig mode vertex fragment) = do
   requireRenderer renderer
-  let acquire = ResidentMaterial mode (compileVertexShader vertex) (compileInstancedVertexShader vertex) (compileFragmentShader fragment)
-        <$> newIORef IntMap.empty <*> newScope (cleanupAllowed (sessionCleanup (rendererSession renderer)))
-  Material <$> track renderer acquire (closeScope . residentMaterialScope)
+  let acquire = do
+        scope <- newScope (cleanupAllowed (sessionCleanup (rendererSession renderer)))
+        newResident scope vertex fragment
+  Material mode WriteColour <$> track renderer acquire (closeScope . residentMaterialScope)
 
+-- | Release an owned material. A borrowed shadow material shares the
+-- lifetime of the original handle.
 destroyMaterial :: Renderer -> Material -> IO ()
-destroyMaterial renderer (Material resource) = release renderer resource
+destroyMaterial renderer (Material _ WriteColour resource) = release renderer resource
+destroyMaterial renderer (Material _ KeepColour (Resource owner _ _ _)) = do
+  requireRenderer renderer
+  unless (owner == rendererOwner renderer) (throwIO ForeignResource)
+destroyMaterial renderer MeshCaster = requireRenderer renderer
 
-materialPipelineFor :: Renderer -> Word32 -> VertexInput -> ResidentMaterial -> IO VkPipeline
-materialPipelineFor renderer format vertexInput material = mask_ $ do
+materialPipelineFor :: Renderer -> Word32 -> VertexInput -> PipelineMode -> ColourOutput
+                    -> ResidentMaterial -> IO VkPipeline
+materialPipelineFor renderer format vertexInput mode colour material = mask_ $ do
   let cacheRef = residentMaterialPipelines material
   cache <- readIORef cacheRef
   case IntMap.lookup key cache of
     Just pipeline -> pure pipeline
     Nothing -> do
       pipeline <- createMaterialPipeline (residentMaterialScope material) (rendererSession renderer)
-        (rendererBindings renderer) format (residentMode material) vertexInput materialVertexWords (residentFragmentWords material)
+        (rendererBindings renderer) format mode vertexInput colour materialVertexWords fragment
       modifyIORef' cacheRef (IntMap.insert key pipeline)
       pure pipeline
   where
-    key = fromIntegral format * 2 + fromEnum vertexInput
+    key = fromIntegral format * 4 + fromEnum vertexInput * 2 + fromEnum colour
+    fragment = case colour of
+      WriteColour -> residentFragmentWords material
+      KeepColour -> residentCoverageWords material
     materialVertexWords = case vertexInput of
       MeshVertices -> residentVertexWords material
       InstancedCorners -> residentInstancedWords material
@@ -702,6 +772,7 @@ pipelinesFor renderer format = mask_ $ do
 
 data DrawStyle
   = SimpleTexture !ResidentTexture
+  | PlainDepth !VkPipeline
   | MaterialDraw !VkPipeline ![ResidentTexture] !Word32
 
 data PreparedWorld
@@ -900,9 +971,12 @@ prepareOverlay renderer format uniforms = go []
 data DrawRole = WorldRole !VertexInput | OverlayRole
 
 prepareStyle :: Renderer -> Word32 -> UniformWrites -> DrawRole -> Material -> ShaderInputs -> IO DrawStyle
-prepareStyle renderer format writes role (Material resource) (ShaderInputs textures parameters) = do
+prepareStyle renderer format _ role MeshCaster _ = case role of
+  OverlayRole -> throwIO (MaterialRoleMismatch WorldDepth)
+  WorldRole input -> PlainDepth <$> materialPipelineFor renderer format input WorldDepth
+    KeepColour (rendererCaster renderer)
+prepareStyle renderer format writes role (Material mode colour resource) (ShaderInputs textures parameters) = do
   material <- resolve renderer resource
-  let mode = residentMode material
   let isWorld = mode `elem` [WorldDepth, WorldDepthLessOrEqual, WorldAlpha, WorldAdditive]
   let (world, vertexInput) = case role of
         WorldRole input -> (True, input)
@@ -919,7 +993,7 @@ prepareStyle renderer format writes role (Material resource) (ShaderInputs textu
   when (offset + size > fromIntegral (maxBound :: Word32)) (throwIO FrameParameterBufferTooLarge)
   let dynamicOffset = fromIntegral offset
   writeIORef writes (offset + size, (dynamicOffset, parameters) : pending)
-  pipeline <- materialPipelineFor renderer format vertexInput material
+  pipeline <- materialPipelineFor renderer format vertexInput mode colour material
   pure (MaterialDraw pipeline textures' dynamicOffset)
 
 packParameters :: Submission -> Word64 -> [(Word32, [Vec4])] -> IO ParameterBuffer
@@ -1131,6 +1205,7 @@ drawGeometry renderer commands width height colorView depthView pipelines depthS
       SimpleTexture texture -> do
         bindPipeline simple
         bindTexture session bindings commands texture
+      PlainDepth pipeline -> bindPipeline pipeline
       MaterialDraw pipeline textures offset -> case parameters of
         Nothing -> throwIO (VulkanInvariantViolation "material draw has no parameter buffer")
         Just (ParameterBuffer _ descriptors) -> do
