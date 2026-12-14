@@ -35,7 +35,10 @@
   <main id="main" tabindex="-1">
     <div class="intro wrap">
       <h1><img src="assets/wordmark.svg" alt="Haskell Game IO" width="994" height="104"></h1>
-      <p>A native Windows library for writing games in Haskell, right down to the shaders.</p>
+      <div>
+        <p>A native Windows library for writing games in Haskell, right down to the shaders.</p>
+        <a class="release-link" href="#release"><span>v0.3.1.0</span> See the new lighting example <span aria-hidden="true">↓</span></a>
+      </div>
     </div>
     <a class="new-reel wrap" href="last-platform-en.html">
       <img src="assets/platform.webp" alt="Two hands meet across a sheet of glass." width="1152" height="648" fetchpriority="high">
@@ -171,6 +174,26 @@
       </section>
     </div>
 
+    <section class="release wrap" id="release" aria-labelledby="release-title">
+      <div class="release-copy">
+        <a class="label out" href="https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.3.1.0">v0.3.1.0</a>
+        <h2 id="release-title">Sunbreak</h2>
+        <p>A train crosses the city at dusk. A new pass uses colour and depth to soften the distant roofs in haze and send shafts of sunlight around the tower.</p>
+        <a class="ink-link" href="implementation-en.html#sunbreak">Light, shadow and line examples <span aria-hidden="true">→</span></a>
+      </div>
+      <figure class="sunbreak">
+        <div class="sunbreak-image">
+          <img src="assets/sunbreak.webp" width="1600" height="900" alt="A train crosses a city at sunset. Violet haze softens the distant roofs, and a shaft of light cuts across the street beside the tower." loading="lazy">
+          <img class="sunbreak-plain" src="assets/sunbreak-plain.webp" width="1600" height="900" alt="" loading="lazy" hidden>
+          <input type="range" min="0" max="100" value="50" aria-label="Share of the image showing the untreated view on the left" hidden>
+        </div>
+        <figcaption>
+          <a href="assets/sunbreak-plain.webp">Before Relief</a>
+          <a href="assets/sunbreak.webp">After Relief</a>
+        </figcaption>
+      </figure>
+    </section>
+
     <section class="benchmark wrap" id="evidence">
       <div class="section-index label"><span>03</span> Performance</div>
       <div class="measurement">
@@ -186,10 +209,11 @@
       <div class="section-index label"><span>04</span> Get started</div>
       <div class="get">
         <h2>Take the controls.</h2>
-        <p>Extract the Windows x64 ZIP. Fly with <code>gameio.exe</code>, or open <code>last-platform.exe</code> to change the rain and viewpoint at the station.</p>
+        <p>Extract the Windows x64 ZIP. Fly with <code>gameio.exe</code> or change the rain and viewpoint with <code>last-platform.exe</code>. Open <code>sunbreak.exe</code> and move the pointer to compare the two views of the sunset.</p>
         <div class="downloads">
-          <a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.3.0.0/Haskell-Game-IO-Studio-0.3.0.0-Windows-x64.zip">Windows x64 <span>ZIP ↓</span></a>
+          <a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.3.1.0/Haskell-Game-IO-Studio-0.3.1.0-Windows-x64.zip">Windows x64 <span>ZIP ↓</span></a>
           <a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.2.0.0/Tidal-Glass-1080p.mp4">Get the film <span>MP4 ↓</span></a>
+          <a href="https://github.com/M-simplifier/haskell-game-io/releases/download/v0.3.1.0/haskell-game-io-0.3.1.0.tar.gz">Source code <span>TAR.GZ ↓</span></a>
         </div>
         <figure class="frame live-studio">
           <a href="assets/studio.webp"><img src="assets/studio.webp" width="1280" height="720" alt="The Windows demo with camera controls and a timeline below the flier." loading="lazy"></a>
@@ -200,7 +224,7 @@
         <p>Run these commands in PowerShell on Windows x64 with Git, GHC and Cabal installed.</p>
         <div class="shell">
           <div class="shell-label"><span>PowerShell</span><button type="button" data-copy aria-live="polite" hidden>Copy</button></div>
-          <pre><code>git clone https://github.com/M-simplifier/haskell-game-io.git
+          <pre><code>git clone --branch v0.3.1.0 https://github.com/M-simplifier/haskell-game-io.git
 cd haskell-game-io
 cabal run gameio -- play</code></pre>
         </div>

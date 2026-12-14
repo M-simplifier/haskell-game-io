@@ -129,3 +129,6 @@ byte in red. Decode the original PNG bytes with `unpackDepth24` before any
 display conversion. This is quantized window depth. Recovering camera-space
 distance also requires the original projection. Previews sample at the output
 resolution, including when the underlying attachment has a different size.
+
+For a complete example using both attachments in a subsequent pass, see
+[contact shading, aerial perspective and shafts of light](relief.md).

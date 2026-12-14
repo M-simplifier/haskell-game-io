@@ -91,6 +91,63 @@ a fragment at the current depth and writes its depth. This lets a full-screen
 composition preserve a valid far-plane value of one against a clear depth
 of one. Both modes use world geometry.
 
+### Replay a list from the light
+
+Choose the objects that cast a shadow. Exclude a sky dome or a sea surface
+if it should never cast one. Rebuild the transforms and any per-view
+uniforms for the light. Given the resulting list of valid `WorldDraw` values,
+import `Data.Maybe (mapMaybe)` and use either of these operations.
+
+```haskell
+-- Preserve the colour program on every depth-writing draw.
+opaque = filter worldWritesDepth lightView
+
+-- Produce depth and keep the colour attachment at its clear value.
+shadow = Frame (Color 0 0 0 1) (mapMaybe shadowCaster lightView) []
+```
+
+The predicate tests pipeline state and explicit empty draws. It does not
+inspect the resulting pixels. A fragment shader writing depth one is still a
+depth writer. Both operations omit `WorldAlpha` and `WorldAdditive`.
+
+`shadowCaster` keeps the original vertex program, discard condition, explicit
+depth, comparison and custom bindings. A texture used by a cutout or a
+displacement still has to be available. An ordinary textured mesh can omit
+its colour texture. The result borrows the original resources. Keep them
+alive through submission and release the original handles when finished.
+The renderer defers destruction through GPU completion. Every later
+submission needs the original resources to be alive. The renderer caches
+the alternate pipeline on first use. Rehearse the shadow view too if that
+first frame matters.
+
+This is a colour-write mask and a cheaper fragment program. The render target
+still has a colour attachment and still clears it. Read the shadow via
+`depthOf`. Screen-space shading, changing uniforms and geometry that faces
+the camera must still be adapted to the light by the caller.
+
+### Compare depth and cost
+
+`cabal run shadow-check -- --bench` first compares the two D32 textures
+on the GPU for exact sample equality, checks all four channels of the
+shadow clear colour, and verifies that the normal material still writes
+colour. It then alternates the three paths over 45 warmed, offscreen
+1024 × 1024 rehearsals per path on each of two synthetic scenes. The
+timing covers a prepared list and excludes application-side list creation.
+
+On a GeForce RTX 3050 6GB Laptop GPU, three runs with GHC 9.14.1 gave
+the following ranges of per-run GPU medians in milliseconds.
+
+| Scene | All draws | Filter | Depth replay |
+| --- | ---: | ---: | ---: |
+| Colour-heavy procedural surfaces, a cutout, a veil and 4096 additive quads | 0.399–0.520 | 0.224–0.294 | 0.043–0.056 |
+| 400 individual opaque tiles | 0.036–0.039 | 0.036–0.039 | 0.019–0.022 |
+
+The first case drops from 8200 to 6 triangles before simplifying the
+remaining materials. The second retains all 800 triangles. There, CPU
+preparation rose from 0.011–0.012 to 0.015–0.016 ms. Measure the actual
+shadow pass before adopting this for a scene dominated by cheap geometry.
+These figures describe one pass on one adapter, with other processes active.
+
 ## Deciding when to wait
 
 | Operation | What the caller gets |

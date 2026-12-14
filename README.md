@@ -5,8 +5,33 @@ the player in Haskell. Run the same scene in a window, photograph a single
 tick from five angles, or follow the depth of a pixel through the renderer.
 
 [**Watch Last Platform**](https://m-simplifier.github.io/haskell-game-io/last-platform-en.html) ·
-[**Windows x64 download**](https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.3.0.0) ·
+[**Windows x64 download**](https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.3.1.0) ·
 [**日本語の技術解説**](https://m-simplifier.github.io/haskell-game-io/implementation.html)
+
+## Sunbreak · 0.3.1.0
+
+[![The sun catches a train crossing a hillside of observatories at dusk.](site/assets/sunbreak.webp)](https://m-simplifier.github.io/haskell-game-io/en.html#release)
+
+Open `sunbreak.exe` in the [Windows package](docs/windows-package.md).
+Move the pointer across the bridge. Compare the feet of the columns,
+the distant rooftops and the sun breaking through the dome. Space switches
+between the two full views. You can also [slide the divider in a browser](https://m-simplifier.github.io/haskell-game-io/en.html#release).
+
+* Feed linear colour and depth to [Relief](docs/relief.md) to draw contact
+  shading, haze and light shafts in one pass.
+* Draw [fine emissive lines](docs/line-coverage.md) that stay visible as
+  the camera turns. The filter works in the world pass without frame history.
+* [Replay shadow casters](docs/renderer.md#replay-a-list-from-the-light)
+  with their original displacement, cutouts and depth tests. Skip blended
+  geometry and colour shading in the shadow pass.
+
+These APIs are additive to 0.3.0.0. Try them from a checkout on Windows.
+
+```powershell
+cabal run sunbreak -- city.png original.png
+cabal run line-coverage-check -- --capture lines.png
+cabal run shadow-check -- --bench
+```
 
 ## Last Platform
 
@@ -170,6 +195,10 @@ cabal run renderer-check
 cabal run compositor-check
 cabal run shader-check
 cabal run aperture-gpu
+cabal run relief-gpu
+cabal run line-coverage-check
+cabal run shadow-check
+cabal run sunbreak -- --check
 cabal run visibility-gpu
 cabal run motion-gpu
 cabal run input-native

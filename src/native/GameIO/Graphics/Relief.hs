@@ -1,0 +1,186 @@
+-- | Depth-aware lighting for a perspective view. Keep the source in linear
+-- RGB. Apply this before bloom and tone mapping and draw titles afterwards.
+module GameIO.Graphics.Relief
+  ( Look(..), daylight
+  , Relief, withRelief, relief, reliefFrame
+  , ReliefInput(..), reliefBindings
+  ) where
+
+import GameIO.Graphics
+import GameIO.Graphics.Compositor (Recipe, colorOf, depthOf)
+import GameIO.Graphics.Program (mapInputs)
+import GameIO.Graphics.Screen
+import GameIO.Graphics.Shader
+import GameIO.Graphics.Surface qualified as S
+
+-- | Art direction, in world units and linear RGB. All controls may change
+-- per frame. Match 'perspectiveMat4' exactly, including the vertical angle.
+-- Invalid projections or nonfinite settings bypass the effect.
+data Look = Look
+  { nearClip :: !Float
+  , farClip :: !Float
+  , verticalFov :: !Float      -- ^ Radians.
+  , contactRadius :: !Float    -- ^ World units. Zero disables contact shading.
+  , contactStrength :: !Float  -- ^ Clamped to [0,1].
+  , hazeStart :: !Float        -- ^ Forward distance at which the air begins.
+  , hazeDensity :: !Float      -- ^ Extinction per world unit.
+  , hazeColor :: !Vec3         -- ^ Distant surface colour.
+  , sunUV :: !Vec2             -- ^ Top-left origin. May lie outside the view.
+  , sunColor :: !Vec3
+  , shaftStrength :: !Float    -- ^ Zero disables the sun gather.
+  , shaftDistance :: !Float    -- ^ At this distance the veil reaches half strength.
+  } deriving (Eq, Show)
+
+-- | Near, far, vertical field of view. The defaults assume metre-scale scenery.
+daylight :: Float -> Float -> Float -> Look
+daylight n f angle = Look
+  { nearClip = n, farClip = f, verticalFov = angle
+  , contactRadius = 1.2, contactStrength = 0.72
+  , hazeStart = 12, hazeDensity = 0.012, hazeColor = Vec3 0.52 0.68 0.91
+  , sunUV = Vec2 0.64 0.23, sunColor = Vec3 1 0.74 0.4
+  , shaftStrength = 0.32, shaftDistance = 35
+  }
+
+newtype Relief = Relief (Screen ReliefInput)
+
+-- | Acquire once per renderer. No intermediate texture or history is owned.
+withRelief :: Renderer -> (Relief -> IO a) -> IO a
+withRelief renderer use = withScreen renderer reliefBindings (use . Relief)
+
+-- | Read both attachments of one layer. Use a full-size colour target for
+-- the result. Subsequent passes needing depth should keep reading the source.
+relief :: Relief -> (Int, Int) -> Look -> k -> Recipe k Frame
+relief fx size look key = reliefFrame fx size look <$> colorOf key <*> depthOf key
+
+-- | Supply colour and depth separately, in that order. Both inputs and
+-- the destination must cover the same pixel grid.
+reliefFrame :: Relief -> (Int, Int) -> Look -> Texture -> Texture -> Frame
+reliefFrame (Relief fx) size look rgb depth =
+  screen fx size (ReliefInput size look rgb depth)
+
+-- | Input to the standalone screen program, in 'reliefFrame' argument order.
+data ReliefInput = ReliefInput !(Int, Int) !Look !Texture !Texture
+
+data Parameters = Parameters
+  { sceneColour :: !Texture
+  , sceneDepth :: !Texture
+  , projection :: !Vec4
+  , footprint :: !Vec4
+  , atmosphere :: !Vec4
+  , source :: !Vec4
+  , radiance :: !Vec4
+  }
+
+-- | The same declarations used by 'withRelief', for tools that compile
+-- shaders or manage their own 'Screen'.
+reliefBindings :: Bindings ReliefInput FragmentShader
+reliefBindings = mapInputs prepare $
+  shader <$> sampler sceneColour <*> sampler sceneDepth
+         <*> parameter projection <*> parameter footprint
+         <*> parameter atmosphere <*> parameter source <*> parameter radiance
+
+prepare :: ReliefInput -> Parameters
+prepare (ReliefInput (width,height) look rgb depth)
+  | width > 0, height > 0, Right _ <- perspectiveMat4 angle aspect n f
+  , pitch > 0, ratio > 0, all finite values =
+      Parameters rgb depth (Vec4 n ratio pitch aspect)
+        (Vec4 (recip w) (recip h) (positive radius) (min 1 (positive strength)))
+        (Vec4 hr hg hb (positive density)) (Vec4 u v (positive start) (positive distance))
+        (Vec4 sr sg sb (positive shafts))
+  | otherwise = Parameters rgb depth (Vec4 1 1 1 1) (Vec4 1 1 0 0)
+      (Vec4 0 0 0 0) (Vec4 0 0 0 1) (Vec4 0 0 0 0)
+  where
+    Look n f angle radius strength start density (Vec3 hr hg hb)
+      (Vec2 u v) (Vec3 sr sg sb) shafts distance = look
+    w = fromIntegral width
+    h = fromIntegral height
+    aspect = w/h
+    pitch = 2*tan (angle/2)/h
+    ratio = n/f
+    positive = max 0
+    finite a = not (isNaN a || isInfinite a)
+    values = [pitch,radius,strength,start,density,hr,hg,hb,u,v,sr,sg,sb,shafts,distance]
+
+shader :: TextureSlot -> TextureSlot -> UniformSlot -> UniformSlot
+       -> UniformSlot -> UniformSlot -> UniformSlot -> FragmentShader
+shader rgb depth camera kernel mist sun glow = FragmentShader $
+  letExpr (SampleAt rgb uv) $ \base ->
+  letExpr (S.x (SampleAt depth uv)) $ \z ->
+  -- Invert the perspective transform once. The CPU checked the clip
+  -- planes. This form stays well conditioned near the far plane.
+  letExpr (near / ((1-z) + z*ratio)) $ \eye ->
+    let hit = Compare Less z 1
+        surface =
+          let visibility = 1 - S.branch (Compare Greater (radius*strength) 0)
+                (strength * occlusion depth uv texel z (eye/near*(1-ratio)) eye pitch radius) 0
+              opticalDepth = S.w air * S.maxE 0 (eye - S.z light)
+          in S.mix (S.xyz air) (S.scale visibility (S.xyz base)) (exp (-opticalDepth))
+        colour = S.branch hit surface (S.xyz base)
+        shafts =
+          let delta = S.xy light - uv
+              offset = delta * S.v2 aspect 1
+              lobe = recip (1 + 4*S.dot offset offset)
+              reach = S.choose hit (eye / (eye + S.w light)) 1
+              openings = skyFraction depth uv delta
+          in S.scale (S.w beam * lobe * reach * openings) (S.xyz beam)
+    in letExpr (colour + S.branch (Compare Greater (S.w beam) 0) shafts 0) $ \lit ->
+         S.rgba lit (S.w base)
+  where
+    uv = InterpolatedUV
+    near = S.x (Uniform camera)
+    ratio = S.y (Uniform camera)
+    pitch = S.z (Uniform camera)
+    aspect = S.w (Uniform camera)
+    texel = S.xy (Uniform kernel)
+    radius = S.z (Uniform kernel)
+    strength = S.w (Uniform kernel)
+    air = Uniform mist
+    light = Uniform sun
+    beam = Uniform glow
+
+-- Project a world-space radius onto the receiver. Each opposite pair
+-- samples at integer offsets so an affine depth ramp cancels even with
+-- nearest filtering. Ignore pairs that would straddle a screen edge.
+occlusion :: TextureSlot -> S.F l Vec2 -> S.F l Vec2
+          -> S.F l Float -> S.F l Float -> S.F l Float -> S.F l Float
+          -> S.F l Float -> S.F l Float
+occlusion depth uv texel centre scaleZ eye pitch radius =
+  letExpr (radius / (eye*pitch)) $ \pixels ->
+    let extent = S.minE pixels (0.075 / S.y texel)
+        pair (a,b) =
+          letExpr (S.floorE (S.scale extent (S.v2 a b) + 0.5)) $ \step ->
+            let delta = step * texel
+                spanUV = abs (uv - 0.5) + abs delta
+                inside = Compare Less (S.maxE (S.x spanUV) (S.y spanUV)) 0.5
+                width = S.maxE 1 (S.dot step step) * pitch * pitch
+                tap point = letExpr ((centre - S.x (SampleAt depth point))*scaleZ) $ \d ->
+                  -- d = eye / neighbourEye - 1. The signed sine is odd in
+                  -- d. Only attenuate the positive (occluding) contribution
+                  -- with range, so distant silhouettes cannot cast a halo.
+                  let slope = d / sqrt (d*d + width)
+                      front = S.maxE 0 d
+                      gap = eye * (front / (1+front))
+                  in slope - S.maxE 0 slope * S.smoothstep (0.24*radius) radius gap
+                bend = tap (uv+delta) + tap (uv-delta)
+            in S.choose inside (S.maxE 0 (bend-0.035)) 0
+        pairs = [(0.13,0), (0,0.19), (0.20,0.20), (-0.27,0.27),
+                 (0.48,0.12), (0.13,-0.55), (-0.60,0.36), (0.43,0.70)]
+        weight = FloatLiteral (recip (fromIntegral (length pairs)))
+    in S.smoothstep 0.65 2.0 pixels * S.saturate (weight * sum (map pair pairs))
+
+-- Only clear depth contributes. A bright wall is still an occluder.
+-- Shift all strata by one sub-step per pixel to break up radial bands.
+-- Keep the pattern stationary, including during offscreen replays.
+skyFraction :: TextureSlot -> S.F l Vec2 -> S.F l Vec2 -> S.F l Float
+skyFraction depth uv delta =
+  let pixel = S.xy FragmentCoordinates
+      jitter = S.fract (52.982 * S.fract (S.dot pixel (S.v2 0.06711 0.005838)))
+      strata = 24 :: Int
+      weight = FloatLiteral (recip (fromIntegral strata))
+      sample i =
+        let pos = uv + S.scale ((FloatLiteral (fromIntegral i) + jitter)*weight) delta
+            edge = abs (pos - 0.5)
+            inside = Compare Less (S.maxE (S.x edge) (S.y edge)) 0.5
+            clear = Compare EqualF (S.x (SampleAt depth pos)) 1
+        in S.choose (BoolBinary Both inside clear) 1 0
+  in weight * sum (map sample [0..strata-1])

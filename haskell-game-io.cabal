@@ -1,10 +1,10 @@
 cabal-version: 3.0
 name: haskell-game-io
-version: 0.3.0.0
+version: 0.3.1.0
 synopsis: Composable game rendering and deterministic replay in Haskell
 description: Describe a frame as a graph of pure Haskell expressions, compile typed shaders
     to SPIR-V, and see the same simulation on screen or offscreen. Includes native
-    Windows x64 Vulkan, WASAPI audio and two interactive films, Tidal Glass and Last Platform.
+    Windows x64 Vulkan, WASAPI audio, Tidal Glass, Last Platform and the Sunbreak viewer.
 category: Game
 license: MIT
 license-file: LICENSE
@@ -19,7 +19,8 @@ extra-doc-files: README.md, docs/design-contracts.md, docs/audio-validation.md,
     docs/visibility.md, docs/windows-package.md, docs/performance.md, docs/score.md,
     docs/tidal-glass.csv, site/assets/eclipse.webp, site/assets/platform.webp, site/assets/beacon.webp,
     docs/last-platform.md, docs/last-platform.csv, docs/animation.md, docs/atmosphere.md, docs/lighting.md,
-    docs/transparency.md, docs/field.md, docs/frame-pacing.md, docs/geometry.md, docs/program.md
+    docs/transparency.md, docs/field.md, docs/frame-pacing.md, docs/geometry.md, docs/program.md,
+    docs/relief.md, docs/line-coverage.md, site/assets/sunbreak.webp, site/assets/line-coverage.png
 extra-source-files: AGENTS.md, tests/AudioCodecs.hs, tests/AudioNative.hs,
     tests/JpegCheck.hs, tests/ImageCompatibility.hs, tests/image-compatibility-fixtures.py,
     tests/compile-fail/ShaderEscapedBinding.hs, tools/Package.ps1, tools/StationIcon.hs, site/assets/station.ico,
@@ -95,10 +96,12 @@ library
     GameIO.Graphics.Geometry,
     GameIO.Graphics.Graph,
     GameIO.Graphics.Lighting,
+    GameIO.Graphics.LineCoverage,
     GameIO.Graphics.Plan,
     GameIO.Graphics.Screen,
     GameIO.Graphics.Probe,
     GameIO.Graphics.Program,
+    GameIO.Graphics.Relief,
     GameIO.Graphics.Shader,
     GameIO.Graphics.Surface,
     GameIO.Graphics.Transparency,
@@ -127,9 +130,11 @@ library graphics
   exposed-modules:
     GameIO.Graphics
     GameIO.Graphics.Compositor
+    GameIO.Graphics.LineCoverage
     GameIO.Graphics.Screen
     GameIO.Graphics.Probe
     GameIO.Graphics.Program
+    GameIO.Graphics.Relief
     GameIO.Platform
     GameIO.Platform.Borderless
     GameIO.Platform.Icon
@@ -318,6 +323,11 @@ executable renderer-check
   hs-source-dirs: tests
   main-is: GraphicsRenderer.hs
 
+executable shadow-check
+  import: checked, native-example
+  hs-source-dirs: tests
+  main-is: ShadowCheck.hs
+
 executable compositor-check
   import: checked, native-example
   hs-source-dirs: tests
@@ -332,6 +342,17 @@ executable aperture-gpu
   import: checked, native-example
   hs-source-dirs: tests
   main-is: ApertureGPU.hs
+
+executable relief-gpu
+  import: checked, native-example
+  hs-source-dirs: tests
+  main-is: ReliefGPU.hs
+
+executable line-coverage-check
+  import: checked, native-example
+  hs-source-dirs: tests
+  main-is: LineCoverageCheck.hs
+  build-depends: filepath
 
 executable motion-gpu
   import: checked, native-example
@@ -505,6 +526,13 @@ executable beacon
   main-is: Beacon.hs
   ghc-options: -O2
   build-depends: transformers >= 0.6 && < 0.7
+
+executable sunbreak
+  import: checked, native-example
+  hs-source-dirs: examples
+  main-is: Sunbreak.hs
+  ghc-options: -optl-mwindows
+  build-depends: directory, filepath
 
 executable program-check
   import: checked, native-example

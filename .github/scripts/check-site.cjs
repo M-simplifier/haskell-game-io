@@ -84,7 +84,7 @@ async function links(page) {
   assert.deepEqual(broken, [], "Broken project-page links");
   const sources = await page.locator('a[href*="/haskell-game-io/"]').evaluateAll((anchors) => anchors.map((a) => a.href));
   for (const url of sources) {
-    const match = new URL(url).pathname.match(/^\/M-simplifier\/haskell-game-io\/(blob|tree)\/(?:main|v0\.3\.0\.0)\/(.+)$/);
+    const match = new URL(url).pathname.match(/^\/M-simplifier\/haskell-game-io\/(blob|tree)\/(?:main|v\d+(?:\.\d+){3})\/(.+)$/);
     if (match) {
       const info = await stat(resolve(site, "..", match[2]));
       assert.equal(info.isFile(), match[1] === "blob", url);
@@ -175,6 +175,21 @@ async function checkPlayer(page, device) {
   await page.waitForFunction(() => document.querySelector("#capture [data-copy]").textContent !== "コピー");
   await page.locator("summary").click();
   assert.ok(await page.locator("details").evaluate((element) => element.open));
+}
+
+async function checkSunbreak(page) {
+  const view = page.locator(".sunbreak-image");
+  const cut = view.locator("input");
+  const plain = view.locator(".sunbreak-plain");
+  assert.ok(await plain.isVisible());
+  assert.equal(await cut.inputValue(), "50");
+  assert.deepEqual(await view.locator("img").evaluateAll(images =>
+    images.map(img => [img.naturalWidth, img.naturalHeight])), [[1600, 900], [1600, 900]]);
+  await cut.press("Home");
+  const hidden = await plain.evaluate(img => getComputedStyle(img).clipPath);
+  await cut.press("End");
+  assert.notEqual(await plain.evaluate(img => getComputedStyle(img).clipPath), hidden);
+  assert.match(await cut.getAttribute("aria-valuetext"), /100%/);
 }
 
 async function checkPlates(page, device) {
@@ -357,6 +372,7 @@ async function check() {
             await page.screenshot({ path: join(previews, `${name}-${device}-full.png`), fullPage: true });
           }
         }
+        if (!notes) await checkSunbreak(page);
         if (i === 0) await checkPlayer(page, device);
         if (i === 2) await checkPlates(page, device);
         await verifyLayout(page, width);
