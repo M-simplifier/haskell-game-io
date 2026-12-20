@@ -8,6 +8,15 @@ tick from five angles, or follow the depth of a pixel through the renderer.
 [**Windows x64 download**](https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.4.0.0) ·
 [**日本語の技術解説**](https://m-simplifier.github.io/haskell-game-io/implementation.html)
 
+Use [GitHub Issues](https://github.com/M-simplifier/haskell-game-io/issues) for
+bug reports, feature requests and discussion. This is our only feedback channel.
+The maintainers implement changes themselves. We do not accept external pull
+requests, code or patches. [How to report a problem](CONTRIBUTING.md)
+
+不具合の報告、機能の要望、議論は [GitHub Issues](https://github.com/M-simplifier/haskell-game-io/issues) でのみ受け付けています。
+変更は保守チームが自ら実装します。外部からのプルリクエスト、コード、パッチは受け付けていません。
+[報告の書き方](CONTRIBUTING.md)
+
 ## Gamepads · 0.4.0.0
 
 Try the left stick in **Tidal Glass** to steer, in **Last Platform** to

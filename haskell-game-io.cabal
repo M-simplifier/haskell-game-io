@@ -11,9 +11,10 @@ license: MIT
 license-file: LICENSE
 author: Masaya Shirasawa and contributors
 maintainer: M-simplifier
+bug-reports: https://github.com/M-simplifier/haskell-game-io/issues
 build-type: Simple
 tested-with: GHC == 9.6.7, GHC == 9.14.1
-extra-doc-files: README.md, docs/design-contracts.md, docs/audio-validation.md,
+extra-doc-files: README.md, CONTRIBUTING.md, docs/design-contracts.md, docs/audio-validation.md,
     docs/jpeg-validation.md, docs/image-compatibility.md, licenses/audio-codecs.txt,
     docs/compositor.md, docs/renderer.md, docs/shaders.md, docs/aperture.md,
     docs/motion.md, docs/replay.md, docs/studio.md, docs/input.md,
