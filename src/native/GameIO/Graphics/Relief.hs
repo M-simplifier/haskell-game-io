@@ -2,8 +2,8 @@
 -- RGB. Apply this before bloom and tone mapping and draw titles afterwards.
 module GameIO.Graphics.Relief
   ( Look(..), daylight
-  , Relief, withRelief, relief, reliefFrame
-  , ReliefInput(..), reliefBindings
+  , ContactMode(..), Relief, withRelief, withReliefMode, relief, reliefFrame
+  , ReliefInput(..), reliefBindings, reliefBindingsFor
   ) where
 
 import GameIO.Graphics
@@ -43,9 +43,21 @@ daylight n f angle = Look
 
 newtype Relief = Relief (Screen ReliefInput)
 
+-- | How to interpret depth differences across a pair of samples.
+data ContactMode
+  = BroadContact -- ^ Original shading. Includes steps up to 'contactRadius'.
+  | TightContact -- ^ Fade the whole pair across a depth break. Useful for thin silhouettes.
+  deriving (Eq, Show)
+
 -- | Acquire once per renderer. No intermediate texture or history is owned.
+-- Uses 'BroadContact' to keep existing scenes unchanged.
 withRelief :: Renderer -> (Relief -> IO a) -> IO a
-withRelief renderer use = withScreen renderer reliefBindings (use . Relief)
+withRelief renderer = withReliefMode renderer BroadContact
+
+-- | Select the contact calculation when creating the screen program.
+-- This does not change the inputs, number of texture reads or pass count.
+withReliefMode :: Renderer -> ContactMode -> (Relief -> IO a) -> IO a
+withReliefMode renderer mode use = withScreen renderer (reliefBindingsFor mode) (use . Relief)
 
 -- | Read both attachments of one layer. Use a full-size colour target for
 -- the result. Subsequent passes needing depth should keep reading the source.
@@ -74,10 +86,14 @@ data Parameters = Parameters
 -- | The same declarations used by 'withRelief', for tools that compile
 -- shaders or manage their own 'Screen'.
 reliefBindings :: Bindings ReliefInput FragmentShader
-reliefBindings = mapInputs prepare $
-  shader <$> sampler sceneColour <*> sampler sceneDepth
-         <*> parameter projection <*> parameter footprint
-         <*> parameter atmosphere <*> parameter source <*> parameter radiance
+reliefBindings = reliefBindingsFor BroadContact
+
+-- | Standalone bindings for the program selected by 'withReliefMode'.
+reliefBindingsFor :: ContactMode -> Bindings ReliefInput FragmentShader
+reliefBindingsFor mode = mapInputs prepare $
+  shader mode <$> sampler sceneColour <*> sampler sceneDepth
+              <*> parameter projection <*> parameter footprint
+              <*> parameter atmosphere <*> parameter source <*> parameter radiance
 
 prepare :: ReliefInput -> Parameters
 prepare (ReliefInput (width,height) look rgb depth)
@@ -101,9 +117,9 @@ prepare (ReliefInput (width,height) look rgb depth)
     finite a = not (isNaN a || isInfinite a)
     values = [pitch,radius,strength,start,density,hr,hg,hb,u,v,sr,sg,sb,shafts,distance]
 
-shader :: TextureSlot -> TextureSlot -> UniformSlot -> UniformSlot
+shader :: ContactMode -> TextureSlot -> TextureSlot -> UniformSlot -> UniformSlot
        -> UniformSlot -> UniformSlot -> UniformSlot -> FragmentShader
-shader rgb depth camera kernel mist sun glow = FragmentShader $
+shader mode rgb depth camera kernel mist sun glow = FragmentShader $
   letExpr (SampleAt rgb uv) $ \base ->
   letExpr (S.x (SampleAt depth uv)) $ \z ->
   -- Invert the perspective transform once. The CPU checked the clip
@@ -112,7 +128,7 @@ shader rgb depth camera kernel mist sun glow = FragmentShader $
     let hit = Compare Less z 1
         surface =
           let visibility = 1 - S.branch (Compare Greater (radius*strength) 0)
-                (strength * occlusion depth uv texel z (eye/near*(1-ratio)) eye pitch radius) 0
+                (strength * occlusion mode depth uv texel z (eye/near*(1-ratio)) eye pitch radius) 0
               opticalDepth = S.w air * S.maxE 0 (eye - S.z light)
           in S.mix (S.xyz air) (S.scale visibility (S.xyz base)) (exp (-opticalDepth))
         colour = S.branch hit surface (S.xyz base)
@@ -141,10 +157,10 @@ shader rgb depth camera kernel mist sun glow = FragmentShader $
 -- Project a world-space radius onto the receiver. Each opposite pair
 -- samples at integer offsets so an affine depth ramp cancels even with
 -- nearest filtering. Ignore pairs that would straddle a screen edge.
-occlusion :: TextureSlot -> S.F l Vec2 -> S.F l Vec2
+occlusion :: ContactMode -> TextureSlot -> S.F l Vec2 -> S.F l Vec2
           -> S.F l Float -> S.F l Float -> S.F l Float -> S.F l Float
           -> S.F l Float -> S.F l Float
-occlusion depth uv texel centre scaleZ eye pitch radius =
+occlusion mode depth uv texel centre scaleZ eye pitch radius =
   letExpr (radius / (eye*pitch)) $ \pixels ->
     let extent = S.minE pixels (0.075 / S.y texel)
         pair (a,b) =
@@ -153,15 +169,27 @@ occlusion depth uv texel centre scaleZ eye pitch radius =
                 spanUV = abs (uv - 0.5) + abs delta
                 inside = Compare Less (S.maxE (S.x spanUV) (S.y spanUV)) 0.5
                 width = S.maxE 1 (S.dot step step) * pitch * pitch
-                tap point = letExpr ((centre - S.x (SampleAt depth point))*scaleZ) $ \d ->
-                  -- d = eye / neighbourEye - 1. The signed sine is odd in
-                  -- d. Only attenuate the positive (occluding) contribution
-                  -- with range, so distant silhouettes cannot cast a halo.
-                  let slope = d / sqrt (d*d + width)
+                -- d = eye / neighbourEye - 1. The signed sine is odd in d.
+                sampleD point = (centre - S.x (SampleAt depth point))*scaleZ
+                slopeOf d = d / sqrt (d*d + width)
+                broad point = letExpr (sampleD point) $ \d ->
+                  let slope = slopeOf d
                       front = S.maxE 0 d
                       gap = eye * (front / (1+front))
                   in slope - S.maxE 0 slope * S.smoothstep (0.24*radius) radius gap
-                bend = tap (uv+delta) + tap (uv-delta)
+                bend = case mode of
+                  BroadContact -> broad (uv+delta) + broad (uv-delta)
+                  TightContact ->
+                    letExpr (sampleD (uv+delta)) $ \p ->
+                    letExpr (sampleD (uv-delta)) $ \q ->
+                      -- One weight preserves cancellation on a tilted plane.
+                      -- Bound the gap both in world units and by the actual
+                      -- distance between the centre and each projected tap.
+                      let gap d = eye * (abs d / S.maxE 1e-6 (1+d))
+                          reach = S.minE (0.24*radius) (1.5*eye*sqrt width)
+                          jump = S.maxE (gap p) (gap q)
+                          keep = 1 - S.smoothstep (reach/3) reach jump
+                      in keep * (slopeOf p + slopeOf q)
             in S.choose inside (S.maxE 0 (bend-0.035)) 0
         pairs = [(0.13,0), (0,0.19), (0.20,0.20), (-0.27,0.27),
                  (0.48,0.12), (0.13,-0.55), (-0.60,0.36), (0.43,0.70)]

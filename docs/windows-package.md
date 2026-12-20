@@ -5,7 +5,7 @@ Double-click the executable for the work you want to open.
 
 - **Gamepads** (`gamepads.exe`) shows the buttons, sticks and triggers for
   four XInput slots. Release all controls after connecting or switching
-  windows. See the [controller guide](https://github.com/M-simplifier/haskell-game-io/blob/v0.4.0.0/docs/gamepads.md)
+  windows. See the [controller guide](https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/docs/gamepads.md)
   for the controls in each work.
 - **Sunbreak** (`sunbreak.exe`) renders the same hillside with and without
   depth-based lighting. Move the pointer or use the arrow keys to compare

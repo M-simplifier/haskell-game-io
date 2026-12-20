@@ -1,6 +1,6 @@
 cabal-version: 3.0
 name: haskell-game-io
-version: 0.4.0.0
+version: 0.4.1.0
 synopsis: Composable game rendering and deterministic replay in Haskell
 description: Describe a frame as a graph of pure Haskell expressions, compile typed shaders
     to SPIR-V, and see the same simulation on screen or offscreen. Includes native
@@ -23,7 +23,7 @@ extra-doc-files: README.md, CONTRIBUTING.md, docs/design-contracts.md, docs/audi
     docs/last-platform.md, docs/last-platform.csv, docs/animation.md, docs/atmosphere.md, docs/lighting.md,
     docs/transparency.md, docs/field.md, docs/frame-pacing.md, docs/geometry.md, docs/program.md,
     docs/relief.md, docs/line-coverage.md, site/assets/sunbreak.webp, site/assets/line-coverage.png,
-    docs/gamepads.md, site/assets/gamepads.png
+    docs/gamepads.md, site/assets/gamepads.png, site/assets/contact.png
 extra-source-files: AGENTS.md, tests/AudioCodecs.hs, tests/AudioNative.hs,
     tests/JpegCheck.hs, tests/ImageCompatibility.hs, tests/image-compatibility-fixtures.py,
     tests/compile-fail/ShaderEscapedBinding.hs, tools/Package.ps1, tools/StationIcon.hs, site/assets/station.ico,
@@ -353,6 +353,7 @@ executable relief-gpu
   import: checked, native-example
   hs-source-dirs: tests
   main-is: ReliefGPU.hs
+  build-depends: directory
 
 executable line-coverage-check
   import: checked, native-example

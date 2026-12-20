@@ -5,7 +5,7 @@ the player in Haskell. Run the same scene in a window, photograph a single
 tick from five angles, or follow the depth of a pixel through the renderer.
 
 [**Watch Last Platform**](https://m-simplifier.github.io/haskell-game-io/last-platform-en.html) ·
-[**Windows x64 download**](https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.4.0.0) ·
+[**Windows x64 download**](https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.4.1.0) ·
 [**日本語の技術解説**](https://m-simplifier.github.io/haskell-game-io/implementation.html)
 
 Use [GitHub Issues](https://github.com/M-simplifier/haskell-game-io/issues) for
@@ -16,6 +16,17 @@ requests, code or patches. [How to report a problem](CONTRIBUTING.md)
 不具合の報告、機能の要望、議論は [GitHub Issues](https://github.com/M-simplifier/haskell-game-io/issues) でのみ受け付けています。
 変更は保守チームが自ら実装します。外部からのプルリクエスト、コード、パッチは受け付けていません。
 [報告の書き方](CONTRIBUTING.md)
+
+## Contact shadows · 0.4.1.0
+
+The blue strip floats above the card. The orange fold touches it.
+Compare the shadow beside each edge.
+
+[![Left, the original contact shading. Right, the shadow on the card stays at the fold and clears around the strip.](site/assets/contact.png)](docs/relief.md#choose-a-contact-mode)
+
+Use `R.withReliefMode renderer R.TightContact` for the image on the right.
+Existing calls to `R.withRelief renderer` keep the original shading on the left.
+[Render the comparison and measure both edges](docs/relief.md#choose-a-contact-mode).
 
 ## Gamepads · 0.4.0.0
 
