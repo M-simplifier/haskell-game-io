@@ -68,6 +68,56 @@ colour pass does not forward the depth attachment. Draw the sky in
 depth inherits the distance of whatever is behind it. Put nearby sparks
 or lettering after Relief if they should stay bright.
 
+## Choose a contact mode
+
+The blue strip floats 0.40 units above a card. The orange sheet folds up
+from that same card. Both rise to the same height. Only the sheet touches.
+
+![A blue strip and orange fold rendered twice. The dark fringe around the blue strip on the left disappears on the right.](../site/assets/contact.png)
+
+**Left, BroadContact.** Existing `R.withRelief renderer` and `R.reliefBindings`
+keep the original calculation. It gives a broad shadow to steps and deep
+recesses. With a large search radius, a thin object in front of a wall can
+also darken the wall around its outline.
+
+**Right, TightContact.** Change the acquisition line to
+`R.withReliefMode renderer R.TightContact`. Keep the same `Look`, layer
+order and calls to `relief` or `reliefFrame`. For a standalone screen,
+use `R.reliefBindingsFor R.TightContact`. If another pass supplies contact
+shading, turn it off before comparing. Applying both will darken the scene twice.
+
+TightContact uses the same eight pairs of depth samples. Each pair gets one
+weight so a flat slope still cancels. Take the larger absolute difference in
+forward distance between the centre and its two neighbours. The weight fades
+from full at one third of the limit to zero at the limit. The limit is the
+smaller of 24% of `contactRadius` and 1.5 times the distance to the sample
+on the plane through the centre parallel to the image. This keeps a large
+radius from reaching across a sharp depth break near the camera.
+
+Depth alone cannot tell whether two surfaces touch behind an edge. A very
+small gap can still leave a fringe. Very steep joins can lose shadow.
+Compare at the intended camera distance, especially on stairs and ledges.
+
+Run the [offscreen test](../tests/ReliefGPU.hs) with a new file name.
+
+```powershell
+cabal run relief-gpu -- --capture contact.png
+```
+
+The test renders real triangles into a D32 depth buffer. At each size it
+subtracts the shaded red channel from a reference rendered with contact
+strength zero. It averages the difference in three strips of the card,
+each 2% of the image width and spanning the middle third of the height.
+The capture places two 600 × 360 renders side by side.
+
+| 1200 × 720, radius 0.78, strength 0.72 | Beside blue strip | Beside fold | Flat card |
+| --- | ---: | ---: | ---: |
+| BroadContact | 48.00 | 18.04 | 0 |
+| TightContact | 0 | 12.00 | 0 |
+
+These are 8-bit channel differences from one RTX 3050 Laptop GPU. The test
+also checks the entire left half against the unshaded reference in tight mode.
+
 ## Tune the three cues separately
 
 * **Contact.** Turn off haze and shafts. Raise `contactRadius` in world units
@@ -102,4 +152,6 @@ independently, run the following with SPIRV-Tools installed.
 ```powershell
 cabal run relief-gpu -- --emit-spirv relief.spv
 spirv-val --target-env vulkan1.3 relief.spv
+cabal run relief-gpu -- --emit-tight-spirv tight.spv
+spirv-val --target-env vulkan1.3 tight.spv
 ```

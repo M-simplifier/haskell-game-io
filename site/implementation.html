@@ -163,7 +163,18 @@ radius a =
           <div class="sources">
             <a href="./#release">夕景を見比べる</a>
             <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/examples/Sunbreak.hs">Sunbreak.hs</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/docs/relief.md">Relief の組み込み方</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/docs/relief.md">Relief の組み込み方</a>
+          </div>
+          <h3 id="contact">浮いた帯と、台紙に触れる折り目</h3>
+          <p>青い帯は台紙の少し手前に浮かんでいます。橙色の紙は台紙に両端をつけ、中央の山折りが青い帯と同じ高さにあります。</p>
+          <figure class="line-coverage frame">
+            <a href="assets/contact.png"><img src="assets/contact.png" width="1200" height="360" alt="左は青い帯の周りにも陰があります。右は帯の周りが明るくなり、橙色の紙の接地部には陰が残っています。" loading="lazy"></a>
+            <figcaption>左は従来の BroadContact、右は TightContact。両方とも半径と強さは同じです。</figcaption>
+          </figure>
+          <p>細い物の周りの暗い縁が気になるときは、初期化を <code>R.withReliefMode renderer R.TightContact</code> に替えます。画素の両側の深度を組にして、片方でも奥行きが大きく離れると、組全体の陰を弱めます。急な段差の陰も薄くなるので、階段や足元を見比べてください。<code>R.withRelief renderer</code> は従来の描画を保ちます。</p>
+          <div class="sources">
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/docs/relief.md#choose-a-contact-mode">比較画像を描いて測る</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/tests/ReliefGPU.hs">ReliefGPU.hs</a>
           </div>
           <h3 id="shadow-casters">光源から見た深度を描く</h3>
           <p>影を作るときは、光源の視点で組み直した <code>WorldDraw</code> のリストを使います。<code>worldWritesDepth</code> で深度を書く描画を選べます。<code>shadowCaster</code> は元の頂点処理と切り抜きを使い、色の書き込みを省きます。</p>
@@ -189,8 +200,8 @@ radius a =
           </figure>
           <p><code>setGamepadInput window True</code> で、キーボードと同じ時刻付きの入力列にゲームパッドが加わります。記録した操舵を再生すれば、手元にパッドがなくても飛行をたどれます。ポーリングの間に押して離した操作は拾えないことがあります。</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.0.0/docs/gamepads.md">操作表と 0.3 からの移行例</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.0.0/examples/Gamepads.hs">モニターの実装</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/docs/gamepads.md">操作表と 0.3 からの移行例</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/examples/Gamepads.hs">モニターの実装</a>
           </div>
         </section>
         <section id="input">

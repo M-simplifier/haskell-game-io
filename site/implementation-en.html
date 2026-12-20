@@ -163,7 +163,18 @@ radius a =
           <div class="sources">
             <a href="en.html#release">Compare the two views</a>
             <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/examples/Sunbreak.hs">Sunbreak.hs</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/docs/relief.md">Add Relief to a scene</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/docs/relief.md">Add Relief to a scene</a>
+          </div>
+          <h3 id="contact">A suspended strip and a folded sheet</h3>
+          <p>The blue strip floats above the card. Both edges of the orange sheet touch the card. Its crease rises to the height of the strip.</p>
+          <figure class="line-coverage frame">
+            <a href="assets/contact.png"><img src="assets/contact.png" width="1200" height="360" alt="The dark fringe around the blue strip on the left disappears on the right. The folded sheet still casts a shadow at its edges." loading="lazy"></a>
+            <figcaption>Left, the original BroadContact. Right, TightContact at the same radius and strength.</figcaption>
+          </figure>
+          <p>If a thin object leaves a dark fringe, try <code>R.withReliefMode renderer R.TightContact</code>. It takes samples on opposite sides of the pixel and fades the whole pair when either depth jumps. Compare steep steps and ledges too, as they can lose some shadow. <code>R.withRelief renderer</code> keeps the original shading.</p>
+          <div class="sources">
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/docs/relief.md#choose-a-contact-mode">Render and measure the comparison</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/tests/ReliefGPU.hs">ReliefGPU.hs</a>
           </div>
           <h3 id="shadow-casters">Render depth from the light</h3>
           <p>Build the list of <code>WorldDraw</code> values from the light’s viewpoint. <code>worldWritesDepth</code> selects draws that write depth. <code>shadowCaster</code> keeps the original vertex processing and cutouts while skipping colour writes.</p>
@@ -189,8 +200,8 @@ radius a =
           </figure>
           <p>Call <code>setGamepadInput window True</code> to add gamepads to the same timestamped stream as the keyboard. Recorded steering can reproduce the flight without a connected device. A tap entirely between polls can go unseen.</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.0.0/docs/gamepads.md">Controls and migration from 0.3</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.0.0/examples/Gamepads.hs">Monitor source</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/docs/gamepads.md">Controls and migration from 0.3</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/examples/Gamepads.hs">Monitor source</a>
           </div>
         </section>
         <section id="input">

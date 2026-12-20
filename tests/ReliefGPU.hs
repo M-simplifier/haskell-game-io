@@ -3,7 +3,7 @@
 module Main (main) where
 
 import Control.Exception (bracket)
-import Control.Monad (forM_, unless)
+import Control.Monad (forM_, unless, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (toLazyByteString, word32LE)
 import Data.ByteString.Lazy qualified as BL
@@ -14,20 +14,37 @@ import GameIO.Graphics.Relief qualified as R
 import GameIO.Graphics.Screen
 import GameIO.Graphics.Shader
 import GameIO.Graphics.Surface qualified as S
+import GameIO.Image (encodePng, rgbaImage)
+import System.Directory (doesPathExist)
 import System.Environment (getArgs)
+import Text.Printf (printf)
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
-  [] -> withOffscreenRenderer $ \r -> withCompositor r $ \c ->
-    R.withRelief r $ \fx -> do
-      putStrLn (rendererAdapterName r)
-      forM_ [(257,129),(192,256)] $ \size -> checks r c fx size
+  [] -> runChecks Nothing
+  ["--capture", path] -> do
+    exists <- doesPathExist path
+    when exists (fail ("Output already exists: " ++ path))
+    runChecks (Just path)
+  ["--emit-spirv", path] -> emit R.reliefBindings path
+  ["--emit-tight-spirv", path] -> emit (R.reliefBindingsFor R.TightContact) path
+  _ -> fail "Usage: relief-gpu [--capture PNG | --emit-spirv PATH | --emit-tight-spirv PATH]"
+  where
+    emit bindings path = do
+      (program,_) <- checked (compileBindings bindings)
+      BL.writeFile path (toLazyByteString (foldMap word32LE (compileFragmentShader program)))
+
+runChecks :: Maybe FilePath -> IO ()
+runChecks output = withOffscreenRenderer $ \r -> withCompositor r $ \c ->
+  R.withRelief r $ \broad ->
+  R.withReliefMode r R.TightContact $ \tight -> do
+    putStrLn (rendererAdapterName r)
+    forM_ [(R.BroadContact,broad),(R.TightContact,tight)] $ \(mode,fx) -> do
+      forM_ [(257,129),(192,256)] $ \size -> checks r c mode fx size
       checkHDR r c fx
-      putStrLn "Relief checks passed."
-  ["--emit-spirv", path] -> do
-    (program,_) <- checked (compileBindings R.reliefBindings)
-    BL.writeFile path (toLazyByteString (foldMap word32LE (compileFragmentShader program)))
-  _ -> fail "Usage: relief-gpu [--emit-spirv PATH]"
+    forM_ [(300,180),(600,360),(1200,720)] $ \size ->
+      contactChart r c broad tight size (if size == (600,360) then output else Nothing)
+    putStrLn "Relief checks passed."
 
 checked :: Show e => Either e a -> IO a
 checked = either (fail . show) pure
@@ -50,8 +67,61 @@ pigment = Color 0.25 0.375 0.5 0.625
 
 data LayerName = Source | Surfaces | Developed deriving (Eq, Ord, Show)
 
-checks :: Renderer -> Compositor -> R.Relief -> (Int,Int) -> IO ()
-checks r c fx size@(w,h) = do
+-- A blue strip suspended above a flat card and a folded sheet that actually
+-- touches it. Construct the triangles from projected coordinates so the
+-- measurement bands stay on the card at each resolution.
+contactChart :: Renderer -> Compositor -> R.Relief -> R.Relief -> (Int,Int) -> Maybe FilePath -> IO ()
+contactChart r c fx local size@(w,h) output = do
+  let aspect = fromIntegral w / fromIntegral h
+      vertex x y d = Vertex ((2*x-1)*d*aspect) ((1-2*y)*d) (-d) 0 0
+      face colour top bottom left a right b =
+        [vertex left top a colour,vertex right top b colour,
+         vertex right bottom b colour,vertex left bottom a colour]
+      card = Color 0.92 0.87 0.78 1
+      faces = [ face card 0 1 0 4 1 4
+              , face (Color 0.06 0.36 0.42 1) 0.2 0.8 0.28 3.6 0.30 3.6
+              , face (Color 0.99 0.58 0.23 1) 0.2 0.8 0.62 4 0.68 3.6
+              , face (Color 0.76 0.27 0.13 1) 0.2 0.8 0.68 3.6 0.74 4 ]
+      quad i = map (4*i +) [0,1,2,0,2,3]
+      look = (R.daylight 0.1 100 (pi/2))
+        { R.hazeDensity = 0, R.shaftStrength = 0, R.contactRadius = 0.78 }
+  lens <- checked (perspectiveMat4 (pi/2) aspect 0.1 100)
+  chart <- checked (meshData (concat faces) (concatMap quad [0..3]))
+  bracket (createMesh r chart) (destroyMesh r) $ \mesh -> do
+    let src = Layer Source RGBA16Float Full (pure (Frame card [WorldDraw mesh Nothing lens] []))
+        draw effect settings = pixelRGBA8 <$> photograph c size
+          (Picture [src] (R.relief effect size settings Source))
+    let unlit = look { R.contactStrength = 0 }
+    plain <- draw fx unlit
+    off <- draw local unlit
+    check "zero contact strength agrees across modes" (off == plain)
+    let -- Mean loss of red on the card. Each band is 2% of the image width.
+        loss bytes start =
+          let xs = [start*w `div` 100 .. (start+2)*w `div` 100 - 1]
+              offsets = [4*(y*w+x) | y <- [h `div` 3 .. 2*h `div` 3-1], x <- xs]
+              value image i = fromIntegral (BS.index image i) :: Double
+          in sum [value plain i - value bytes i | i <- offsets] / fromIntegral (length offsets)
+        report label bytes = printf "%dx%d %s: strip %.4f, fold %.4f, flat %.4f\n"
+          w h (label :: String) (loss bytes 30) (loss bytes 60) (loss bytes 45) :: IO ()
+    broad <- draw fx look
+    report "broad" broad
+    check "near silhouette reproduced" (loss broad 30 > 4)
+    check "fold casts a contact shadow" (loss broad 60 > 2)
+    check "isolated card stays flat" (loss broad 45 == 0)
+    tight <- draw local look
+    report "tight" tight
+    let leftHalf bytes = BS.concat [BS.take (2*w) (row y bytes) | y <- [0..h-1]]
+        row y = BS.take (4*w) . BS.drop (y*4*w)
+    check "suspended strip casts no contact shadow" (leftHalf tight == leftHalf plain)
+    check "touching fold keeps a shadow" (loss tight 60 > 2)
+    check "isolated card stays flat with tight contact" (loss tight 45 == 0)
+    forM_ output $ \path -> do
+      let pair = BS.concat [row y image | y <- [0..h-1], image <- [broad,tight]]
+      image <- checked (rgbaImage (2*w) h pair)
+      BS.writeFile path (encodePng image)
+
+checks :: Renderer -> Compositor -> R.ContactMode -> R.Relief -> (Int,Int) -> IO ()
+checks r c mode fx size@(w,h) = do
   let aspect = fromIntegral w/fromIntegral h
       look = R.daylight 0.066 850 (pi/2)
       plain = look { R.hazeDensity = 0, R.contactStrength = 0, R.shaftStrength = 0 }
@@ -81,10 +151,19 @@ checks r c fx size@(w,h) = do
   check "a tilted plane must not self-occlude" (ramp == reference)
   let step d = [flat 10, Panel (-1) 0 d d]
   joint <- draw (step 9.6) contact
-  check "near receivers darken" (red joint (centre+1) < 58)
+  case mode of
+    R.BroadContact -> check "near receivers darken" (red joint (centre+1) < 58)
+    R.TightContact -> do
+      check "a break beyond the tight cutoff stays clear" (joint == reference)
+      large <- draw (step 7.5) contact { R.contactRadius = 20 }
+      check "projected spacing limits a large radius" (large == reference)
+  shallow <- draw (step 9.9) contact
+  check "a shallow step still darkens the receiver" (red shallow (centre+1) < 63)
   check "caster stays bright" (near (red joint (centre-2)) 64)
   distant <- draw (step 2) contact
   check "no halo around a distant silhouette" (distant == reference)
+  skyEdge <- draw [Panel (-1) 0 10 10] contact
+  check "contact leaves clear depth alone" (skyEdge == reference)
   forM_ [1,4,10,30,75] $ \distance -> do
     layer <- draw [flat distance] air
     let expected = 0.75 - 0.5*exp (-0.1*max 0 (realToFrac distance-4) :: Double)
