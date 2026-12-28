@@ -15,6 +15,7 @@ import System.Environment (getArgs)
 
 main :: IO ()
 main = do
+  projectionLaws
   limit <- maybe (fail "missing loop limit") pure (loopLimit 4)
   let deep = compileFragmentShader (sharing 96)
       compact = compileFragmentShader (sharing 8)
@@ -61,11 +62,47 @@ main = do
   args <- getArgs
   case args of
     [] -> pure ()
-    ["--emit-shaders", directory] -> forM_ programs $ \(name, code) ->
-      Lazy.writeFile (directory ++ "/" ++ name ++ ".frag.spv")
-        (Builder.toLazyByteString (foldMap Builder.word32LE code))
+    ["--emit-shaders", directory] -> do
+      let vertex = ("relative.vert",compileVertexShader (relative 0.5 850))
+      forM_ (vertex : [(name ++ ".frag",code) | (name,code) <- programs]) $ \(name, code) ->
+        Lazy.writeFile (directory ++ "/" ++ name ++ ".spv")
+          (Builder.toLazyByteString (foldMap Builder.word32LE code))
     _ -> fail "Usage: shader-laws [--emit-shaders DIR]"
   putStrLn ("Shader laws passed. Shared 96-step recurrence: " ++ show (length deep * 4) ++ " bytes.")
+
+relative :: Float -> Float -> VertexShader
+relative n f = VertexShader
+  (S.projectPosition n f (S.v3 14000 3 (-14000)) VertexPosition) VertexUV VertexColor
+
+projectionLaws :: IO ()
+projectionLaws = do
+  let eye = Vec3 14000 3 (-14000)
+      up = Vec3 0 1 0
+      clip shader matrix (Vec3 x y z) =
+        let (v,_,_) = evaluateVertex shader matrix (Vertex x y z 0 0 (Color 1 1 1 1))
+        in v
+      point x y z = Vec3 (14000+x) (3+y) (-14000+z)
+      lens = relative 0.5 850
+      ordinary = clip defaultVertexShader
+  camera <- either (fail . show) pure (perspectiveMat4 1.15 1.6 0.5 850)
+  sun <- either (fail . show) pure (orthographicMat4 90 1 0 800)
+  forM_ [Vec3 0 0 (-1), Vec3 3 1 4] $ \target@(Vec3 a b c) -> do
+    local <- either (fail . show) pure (lookAtMat4 (Vec3 0 0 0) target up)
+    world <- either (fail . show) pure (lookAtMat4 eye (point a b c) up)
+    let vp = multiplyMat4 camera world
+        parallel = multiplyMat4 sun world
+    forM_ [(1,2,-32),(10,0,4),(0,0,-0.5),(0,0,-850)] $ \(x,y,z) -> do
+      let p = point x y z
+          Vec4 u v d w = clip lens vp p
+          Vec4 i j _ k = ordinary (multiplyMat4 camera local) (Vec3 x y z)
+          ideal = (1 - 0.5 / realToFrac k) / (1 - 0.5/850) :: Double
+      check "camera-relative projection preserves lateral coordinates and W"
+        ((u,v,w) == (i,j,k))
+      check "perspective depth against a Double reference" (abs (realToFrac (d/w)-ideal) < 2e-7)
+      check "orthographic compatibility" (clip lens parallel p == ordinary parallel p)
+    check "eye plane uses the standard projection" (clip lens vp eye == ordinary vp eye)
+    forM_ [(0,850),(2,1),(0/0,1),(0.5,1/0)] $ \(n,f) ->
+      check "invalid clip range falls back" (clip (relative n f) vp target == ordinary vp target)
 
 sharing :: Int -> FragmentShader
 sharing count = FragmentShader $

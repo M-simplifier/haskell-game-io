@@ -6,6 +6,7 @@
 -- "GameIO.Graphics.Shader" to keep short swizzles local to shader code.
 module GameIO.Graphics.Surface
   ( F, V, Scalar
+  , projectPosition
   , v2, v3, v4, rgba, x, y, z, w, xy, xyz, HasZ, splat
   , uniform, scale, dot, norm, unit, reflect, mix, clamp, saturate
   , minE, maxE, smoothstep, fract, floorE, atan2E, fwidth, choose, branch
@@ -16,12 +17,34 @@ module GameIO.Graphics.Surface
   ) where
 
 import Data.Word (Word32)
-import GameIO.Graphics.Plan (Vec2, Vec3, Vec4)
+import GameIO.Graphics.Plan (Vec2, Vec3, Vec4, perspectiveMat4)
 import GameIO.Graphics.Shader
 
 type F l a = Expr l 'FragmentStage a
 type V l a = Expr l 'VertexStage a
 type Scalar l s = Expr l s Float
+
+-- | Project a world point using the draw's view-projection matrix. Supply
+-- the near and far planes of 'perspectiveMat4', the eye in world space,
+-- then the point in the same coordinates. Apply model transforms first.
+--
+-- Subtract the eye before rotation. Deriving clip Z from the same W used
+-- for division avoids losing the small depth difference in two large
+-- world-space dot products. This cannot recover bits lost in the inputs.
+-- An orthographic draw, a point on the eye plane or invalid clip settings
+-- use the ordinary transform. Custom depth mappings need their own shader.
+projectPosition :: Float -> Float -> V l Vec3 -> V l Vec3 -> V l Vec4
+projectPosition near far eye point =
+  case perspectiveMat4 (pi/2) 1 near far of
+    Left _ -> ordinary
+    Right _ -> letExpr (point - eye) $ \offset ->
+      letExpr (Transform (rgba offset 0)) $ \direction ->
+        let distance = w direction
+            depth = (distance - FloatLiteral near) * FloatLiteral (far / (far - near))
+        in choose (Compare EqualF distance 0) ordinary
+             (v4 (x direction) (y direction) depth distance)
+  where
+    ordinary = Transform (Homogeneous point)
 
 v2 :: Scalar l s -> Scalar l s -> Expr l s Vec2
 v2 = MakeVec2

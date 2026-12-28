@@ -1,6 +1,6 @@
 cabal-version: 3.0
 name: haskell-game-io
-version: 0.4.1.0
+version: 0.4.2.0
 synopsis: Composable game rendering and deterministic replay in Haskell
 description: Describe a frame as a graph of pure Haskell expressions, compile typed shaders
     to SPIR-V, and see the same simulation on screen or offscreen. Includes native

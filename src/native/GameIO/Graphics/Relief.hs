@@ -3,6 +3,7 @@
 module GameIO.Graphics.Relief
   ( Look(..), daylight
   , ContactMode(..), Relief, withRelief, withReliefMode, relief, reliefFrame
+  , withStableRelief, stableReliefBindings
   , ReliefInput(..), reliefBindings, reliefBindingsFor
   ) where
 
@@ -59,6 +60,13 @@ withRelief renderer = withReliefMode renderer BroadContact
 withReliefMode :: Renderer -> ContactMode -> (Relief -> IO a) -> IO a
 withReliefMode renderer mode use = withScreen renderer (reliefBindingsFor mode) (use . Relief)
 
+-- | Keep contact shading within two pixels per axis, even at close range.
+-- A dense, fixed neighbourhood follows moving edges without the separated
+-- marks of a sparse search. Broad recesses get less shade. Uses 20 adjacent
+-- depth reads instead of 16 spread over a larger area. No history or extra pass.
+withStableRelief :: Renderer -> (Relief -> IO a) -> IO a
+withStableRelief renderer use = withScreen renderer stableReliefBindings (use . Relief)
+
 -- | Read both attachments of one layer. Use a full-size colour target for
 -- the result. Subsequent passes needing depth should keep reading the source.
 relief :: Relief -> (Int, Int) -> Look -> k -> Recipe k Frame
@@ -90,7 +98,16 @@ reliefBindings = reliefBindingsFor BroadContact
 
 -- | Standalone bindings for the program selected by 'withReliefMode'.
 reliefBindingsFor :: ContactMode -> Bindings ReliefInput FragmentShader
-reliefBindingsFor mode = mapInputs prepare $
+reliefBindingsFor = bindings . Sparse
+
+-- | Standalone screen program used by 'withStableRelief'.
+stableReliefBindings :: Bindings ReliefInput FragmentShader
+stableReliefBindings = bindings Dense
+
+data Kernel = Sparse ContactMode | Dense
+
+bindings :: Kernel -> Bindings ReliefInput FragmentShader
+bindings mode = mapInputs prepare $
   shader mode <$> sampler sceneColour <*> sampler sceneDepth
               <*> parameter projection <*> parameter footprint
               <*> parameter atmosphere <*> parameter source <*> parameter radiance
@@ -117,7 +134,7 @@ prepare (ReliefInput (width,height) look rgb depth)
     finite a = not (isNaN a || isInfinite a)
     values = [pitch,radius,strength,start,density,hr,hg,hb,u,v,sr,sg,sb,shafts,distance]
 
-shader :: ContactMode -> TextureSlot -> TextureSlot -> UniformSlot -> UniformSlot
+shader :: Kernel -> TextureSlot -> TextureSlot -> UniformSlot -> UniformSlot
        -> UniformSlot -> UniformSlot -> UniformSlot -> FragmentShader
 shader mode rgb depth camera kernel mist sun glow = FragmentShader $
   letExpr (SampleAt rgb uv) $ \base ->
@@ -128,7 +145,11 @@ shader mode rgb depth camera kernel mist sun glow = FragmentShader $
     let hit = Compare Less z 1
         surface =
           let visibility = 1 - S.branch (Compare Greater (radius*strength) 0)
-                (strength * occlusion mode depth uv texel z (eye/near*(1-ratio)) eye pitch radius) 0
+                (strength * contact) 0
+              scaleZ = eye/near*(1-ratio)
+              contact = case mode of
+                Sparse style -> occlusion style depth uv texel z scaleZ eye pitch radius
+                Dense -> localContact depth uv texel z (scaleZ/pitch) (radius/(eye*pitch))
               opticalDepth = S.w air * S.maxE 0 (eye - S.z light)
           in S.mix (S.xyz air) (S.scale visibility (S.xyz base)) (exp (-opticalDepth))
         colour = S.branch hit surface (S.xyz base)
@@ -195,6 +216,39 @@ occlusion mode depth uv texel centre scaleZ eye pitch radius =
                  (0.48,0.12), (0.13,-0.55), (-0.60,0.36), (0.43,0.70)]
         weight = FloatLiteral (recip (fromIntegral (length pairs)))
     in S.smoothstep 0.65 2.0 pixels * S.saturate (weight * sum (map pair pairs))
+
+-- The 5x5 neighbourhood without its corners. Every covered lattice point
+-- participates, so a thin edge cannot skip over an intervening row. Vary
+-- weights, never addresses, with distance. Distances and inverse-depth
+-- differences are both expressed in pixels on the receiver plane.
+localContact :: TextureSlot -> S.F l Vec2 -> S.F l Vec2 -> S.F l Float
+             -> S.F l Float -> S.F l Float -> S.F l Float
+localContact depth uv texel centre toPixels radius =
+  let pair (a,b,weight) =
+        let step = S.v2 (FloatLiteral a) (FloatLiteral b) * texel
+            bounds = abs (uv - 0.5) + abs step
+            inside = Compare Less (S.maxE (S.x bounds) (S.y bounds)) 0.5
+            squared = a*a+b*b
+            extent = FloatLiteral (sqrt squared)
+            coverage = S.smoothstep (extent-0.5) (extent+0.5) radius
+            slope d = d / sqrt (d*d + FloatLiteral squared)
+        in letExpr (S.x (SampleAt depth (uv+step))) $ \u ->
+           letExpr (S.x (SampleAt depth (uv-step))) $ \v ->
+           letExpr ((centre-u)*toPixels) $ \p ->
+           letExpr ((centre-v)*toPixels) $ \q ->
+             let both = BoolBinary Both inside (Compare Less (S.maxE u v) 1)
+                 -- A single limit for all offsets keeps a depth break from
+                 -- reappearing at the outer ring. Opposing slopes cancel.
+                 limit = S.clamp 0.001 2.5 (0.24*radius)
+                 jump = S.maxE (abs p) (abs q)
+                 keep = 1 - S.smoothstep (limit/3) limit jump
+                 bend = S.maxE 0 (slope p + slope q - 0.035)
+             in S.choose both (FloatLiteral weight * coverage * keep * bend) 0
+      pairs = [(1,0,1), (0,1,1), (1,1,0.8), (1,-1,0.8),
+               (2,0,0.5), (0,2,0.5), (2,1,0.35), (2,-1,0.35),
+               (1,2,0.35), (1,-2,0.35)]
+      total = sum [weight | (_,_,weight) <- pairs]
+  in S.saturate (sum (map pair pairs) / FloatLiteral total)
 
 -- Only clear depth contributes. A bright wall is still an occluder.
 -- Shift all strata by one sub-step per pixel to break up radial bands.
