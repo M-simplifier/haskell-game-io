@@ -163,7 +163,18 @@ radius a =
           <div class="sources">
             <a href="./#release">夕景を見比べる</a>
             <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/examples/Sunbreak.hs">Sunbreak.hs</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/docs/relief.md">Relief の組み込み方</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.2.0/docs/relief.md">Relief の組み込み方</a>
+          </div>
+          <h3 id="motion-contact">動く線の脇に、もう一本の陰が見えたら</h3>
+          <p>幅2画素の帯を右へ動かしました。左と中央では、帯から離れたところにもうっすら縦線が見えます。背景の画素が離れた位置の深度を調べたときに、同じ帯を何度も拾ったためです。どの列も、そのコマの深度だけを使っています。</p>
+          <figure class="line-coverage frame">
+            <a href="assets/moving-contact.png"><img class="contact-steps" src="assets/moving-contact.png" width="240" height="140" alt="帯が右に動く7コマ。右の列では帯のすぐ脇だけが暗くなります。" loading="lazy"></a>
+            <figcaption>左から BroadContact、TightContact、withStableRelief。上から順に7コマを拡大しました。</figcaption>
+          </figure>
+          <p>まず <code>contactStrength = 0</code> で同じ場面を描きます。余分な線が消えたら、初期化を <code>R.withStableRelief renderer</code> に替えてみてください。調べる位置を縦横2画素以内に固定します。階段の隅などに広がる陰は薄くなります。</p>
+          <p>原点から離れた場所で奥行きが揺れるときは、頂点シェーダーで <code>S.projectPosition near far eye worldPoint</code> を使えます。カメラと頂点を同じワールド座標で渡し、描画の行列にはビューと投影だけを含めます。</p>
+          <div class="sources">
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.2.0/docs/relief.md#contact-in-motion">動く帯と14 km先のカメラで測る</a>
           </div>
           <h3 id="contact">浮いた帯と、台紙に触れる折り目</h3>
           <p>青い帯は台紙の少し手前に浮かんでいます。橙色の紙は台紙に両端をつけ、中央の山折りが青い帯と同じ高さにあります。</p>
@@ -173,8 +184,8 @@ radius a =
           </figure>
           <p>細い物の周りの暗い縁が気になるときは、初期化を <code>R.withReliefMode renderer R.TightContact</code> に替えます。画素の両側の深度を組にして、片方でも奥行きが大きく離れると、組全体の陰を弱めます。急な段差の陰も薄くなるので、階段や足元を見比べてください。<code>R.withRelief renderer</code> は従来の描画を保ちます。</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/docs/relief.md#choose-a-contact-mode">比較画像を描いて測る</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/tests/ReliefGPU.hs">ReliefGPU.hs</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.2.0/docs/relief.md#choose-a-contact-mode">比較画像を描いて測る</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.2.0/tests/ReliefGPU.hs">ReliefGPU.hs</a>
           </div>
           <h3 id="shadow-casters">光源から見た深度を描く</h3>
           <p>影を作るときは、光源の視点で組み直した <code>WorldDraw</code> のリストを使います。<code>worldWritesDepth</code> で深度を書く描画を選べます。<code>shadowCaster</code> は元の頂点処理と切り抜きを使い、色の書き込みを省きます。</p>
@@ -200,8 +211,8 @@ radius a =
           </figure>
           <p><code>setGamepadInput window True</code> で、キーボードと同じ時刻付きの入力列にゲームパッドが加わります。記録した操舵を再生すれば、手元にパッドがなくても飛行をたどれます。ポーリングの間に押して離した操作は拾えないことがあります。</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/docs/gamepads.md">操作表と 0.3 からの移行例</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/examples/Gamepads.hs">モニターの実装</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.2.0/docs/gamepads.md">操作表と 0.3 からの移行例</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.2.0/examples/Gamepads.hs">モニターの実装</a>
           </div>
         </section>
         <section id="input">

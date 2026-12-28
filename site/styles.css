@@ -499,6 +499,7 @@ details[open] summary::after { content: "−"; }
 .article p + p { margin-top: 1.3em; }
 .article .sources { margin-top: 2rem; }
 .article .line-coverage { margin-block: 1.5rem; }
+.line-coverage .contact-steps { width: 100%; height: auto; image-rendering: pixelated; }
 .line-coverage figcaption { font-size: .83rem; line-height: 1.7; }
 .beacon { margin-block: 2rem; }
 .beacon video { display: block; width: 100%; height: auto; background: #151621; }

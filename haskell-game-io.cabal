@@ -23,7 +23,8 @@ extra-doc-files: README.md, CONTRIBUTING.md, docs/design-contracts.md, docs/audi
     docs/last-platform.md, docs/last-platform.csv, docs/animation.md, docs/atmosphere.md, docs/lighting.md,
     docs/transparency.md, docs/field.md, docs/frame-pacing.md, docs/geometry.md, docs/program.md,
     docs/relief.md, docs/line-coverage.md, site/assets/sunbreak.webp, site/assets/line-coverage.png,
-    docs/gamepads.md, site/assets/gamepads.png, site/assets/contact.png
+    docs/gamepads.md, site/assets/gamepads.png, site/assets/contact.png,
+    site/assets/moving-contact.png
 extra-source-files: AGENTS.md, tests/AudioCodecs.hs, tests/AudioNative.hs,
     tests/JpegCheck.hs, tests/ImageCompatibility.hs, tests/image-compatibility-fixtures.py,
     tests/compile-fail/ShaderEscapedBinding.hs, tools/Package.ps1, tools/StationIcon.hs, site/assets/station.ico,

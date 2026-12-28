@@ -5,7 +5,7 @@ the player in Haskell. Run the same scene in a window, photograph a single
 tick from five angles, or follow the depth of a pixel through the renderer.
 
 [**Watch Last Platform**](https://m-simplifier.github.io/haskell-game-io/last-platform-en.html) ·
-[**Windows x64 download**](https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.4.1.0) ·
+[**Windows x64 download**](https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.4.2.0) ·
 [**日本語の技術解説**](https://m-simplifier.github.io/haskell-game-io/implementation.html)
 
 Use [GitHub Issues](https://github.com/M-simplifier/haskell-game-io/issues) for
@@ -16,6 +16,15 @@ requests, code or patches. [How to report a problem](CONTRIBUTING.md)
 不具合の報告、機能の要望、議論は [GitHub Issues](https://github.com/M-simplifier/haskell-game-io/issues) でのみ受け付けています。
 変更は保守チームが自ら実装します。外部からのプルリクエスト、コード、パッチは受け付けていません。
 [報告の書き方](CONTRIBUTING.md)
+
+## Contact shadows in motion · 0.4.2.0
+
+A narrow strip can leave several dark lines on a nearby wall. Switch to
+`R.withStableRelief renderer` to keep the shadow close to the strip.
+Wide recesses get less shade. Existing calls keep their original look.
+
+For cameras far from the origin, use `S.projectPosition near far eye point`
+in the vertex shader. [Compare contact paths and test a 14 km translation](docs/relief.md#contact-in-motion).
 
 ## Contact shadows · 0.4.1.0
 

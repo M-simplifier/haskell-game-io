@@ -118,10 +118,94 @@ The capture places two 600 × 360 renders side by side.
 These are 8-bit channel differences from one RTX 3050 Laptop GPU. The test
 also checks the entire left half against the unshaded reference in tight mode.
 
+## Contact in motion
+
+If several dim copies of a moving edge follow it across a wall, set
+`contactStrength = 0` for one frame. If the copies disappear, try
+`R.withStableRelief renderer` at setup. Keep the same `Look`, layers and
+calls to `relief` or `reliefFrame`. For a standalone screen use
+`R.stableReliefBindings`. If the copies remain with contact off, check
+cast shadows, reflections and frame blending separately.
+
+![Seven positions of a strip. Detached dark lines in the first two columns disappear in the third.](../site/assets/moving-contact.png)
+
+Each row is a crop from a separate frame. From left to right the columns
+use BroadContact, TightContact and the stable path. All three read only
+the current frame. In the first two, widely spaced samples can pick up
+the strip at several offsets. Moving the camera can also round an offset
+to a different pixel.
+
+The stable path reads ten opposing pairs in a fixed 5 × 5 square with
+the corners omitted. Their weights change with projected radius. The
+addresses stay fixed. A depth jump fades both sides of a pair together
+so a tilted plane stays even. The cutoff in scaled inverse depth is
+the smaller of 2.5 pixels and 24% of the projected radius. A pair that
+reaches clear depth or crosses a screen edge contributes nothing.
+
+The shadow reaches at most two pixels along either axis, even if
+`contactRadius` is large. It gets finer as resolution rises. Use the
+older modes for broad shading in recesses. There are 20 contact reads
+instead of 16, with no extra pass, history or jitter. Geometry that
+flickers in the depth buffer can still flicker in the result.
+
+```powershell
+cabal run relief-gpu -- --capture-motion moving-contact.png
+```
+
+The [GPU test](../tests/ReliefGPU.hs) draws a two-pixel strip 0.04 units
+in front of a sheet at distance 4. The image is 480 × 360 with a 90°
+vertical field of view. Haze and shafts are off. The first test measures
+the largest drop in red more than two pixels from the strip against a
+contact-off frame. The second holds the projected shape fixed and varies
+distance by 0.03 across a rounding boundary of the sparse search.
+These are 8-bit red channel differences on Intel UHD Graphics.
+
+| Measurement | Radius / strength | Broad | Tight | Stable |
+| --- | --- | ---: | ---: | ---: |
+| Remote shadow | 0.78 / 0.72 | 15 | 15 | 0 |
+| Peak change between frames | 0.78 / 0.72 | 10 | 10 | 1 |
+| Remote shadow | 0.83 / 0.84 | 18 | 18 | 0 |
+| Peak change between frames | 0.83 / 0.84 | 11 | 11 | 0 |
+
+The stable path still darkened the first pixel beside the strip by 35 and
+40 respectively. On the folded sheet at 1200 × 720, the median GPU time
+of the Relief pass was 1.04 ms for TightContact and 0.86 ms for stable
+in one interleaved run of 25 samples each after warmup on this adapter.
+Check timing and the width of the crease at your target resolution.
+
+## Camera-relative projection
+
+When a surface shimmers far from the world origin, check its depth before
+lighting. With a large translation, rounding clip Z and W independently
+can move the reconstructed surface.
+
+```haskell
+import GameIO.Graphics.Surface qualified as S
+
+-- eye and worldPoint are vertex expressions of type S.V l Vec3.
+clip = S.projectPosition near far eye worldPoint
+```
+
+Use the same `Float` clip planes as `perspectiveMat4`. Supply a view-projection
+matrix for the draw. Apply model transforms to the point first so that
+the eye and point share world coordinates. The helper subtracts the eye
+before applying the linear part of the matrix, then derives Z from W.
+It preserves the ordinary homogeneous transform for an orthographic
+light, zero displacement W or invalid clip planes. Use your own projection
+for other depth conventions. It cannot restore bits already lost when
+storing a world position.
+
+The GPU test translates the camera 14,000 units along Z. With clip planes
+0.5 and 850 the three panels 8, 32 and 128 units away differed from the
+reference by 1, 0 and 1 D32 steps on this adapter. The reference uses
+Double arithmetic rounded to Float. The portable `shader-laws` test also
+covers rotation, orthographic projection and invalid parameters.
+
 ## Tune the three cues separately
 
 * **Contact.** Turn off haze and shafts. Raise `contactRadius` in world units
-  until the foot of a column separates from its plinth. Eight pairs sample
+  until the foot of a column separates from its plinth. In BroadContact
+  and TightContact, eight pairs sample
   opposite integer pixel offsets. Perspective device depth is affine on a
   plane, so their signed slopes cancel there. Beyond the radius a foreground
   object stops darkening its distant background. The projected search radius
@@ -154,4 +238,6 @@ cabal run relief-gpu -- --emit-spirv relief.spv
 spirv-val --target-env vulkan1.3 relief.spv
 cabal run relief-gpu -- --emit-tight-spirv tight.spv
 spirv-val --target-env vulkan1.3 tight.spv
+cabal run relief-gpu -- --emit-stable-spirv stable.spv
+spirv-val --target-env vulkan1.3 stable.spv
 ```

@@ -163,7 +163,18 @@ radius a =
           <div class="sources">
             <a href="en.html#release">Compare the two views</a>
             <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/examples/Sunbreak.hs">Sunbreak.hs</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/docs/relief.md">Add Relief to a scene</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.2.0/docs/relief.md">Add Relief to a scene</a>
+          </div>
+          <h3 id="motion-contact">When a moving edge casts a second line</h3>
+          <p>Follow the two-pixel strip to the right. In the first two columns faint lines move beside it. Widely spaced samples pick up the strip at several offsets. All three columns use only the current frame.</p>
+          <figure class="line-coverage frame">
+            <a href="assets/moving-contact.png"><img class="contact-steps" src="assets/moving-contact.png" width="240" height="140" alt="Seven positions of a strip. In the last column only the pixels beside the strip darken." loading="lazy"></a>
+            <figcaption>From left to right, BroadContact, TightContact and withStableRelief. Seven frames run from top to bottom, enlarged.</figcaption>
+          </figure>
+          <p>Render the same frame with <code>contactStrength = 0</code>. If the extra lines disappear, try <code>R.withStableRelief renderer</code>. It keeps samples within two pixels on either axis. Wider shadows in corners and on steps become lighter.</p>
+          <p>If depth shimmers far from the origin, try <code>S.projectPosition near far eye worldPoint</code> in the vertex shader. Supply both positions in world coordinates and use only the view and projection matrices for the draw.</p>
+          <div class="sources">
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.2.0/docs/relief.md#contact-in-motion">Test the strip and a camera 14 km from the origin</a>
           </div>
           <h3 id="contact">A suspended strip and a folded sheet</h3>
           <p>The blue strip floats above the card. Both edges of the orange sheet touch the card. Its crease rises to the height of the strip.</p>
@@ -173,8 +184,8 @@ radius a =
           </figure>
           <p>If a thin object leaves a dark fringe, try <code>R.withReliefMode renderer R.TightContact</code>. It takes samples on opposite sides of the pixel and fades the whole pair when either depth jumps. Compare steep steps and ledges too, as they can lose some shadow. <code>R.withRelief renderer</code> keeps the original shading.</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/docs/relief.md#choose-a-contact-mode">Render and measure the comparison</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/tests/ReliefGPU.hs">ReliefGPU.hs</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.2.0/docs/relief.md#choose-a-contact-mode">Render and measure the comparison</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.2.0/tests/ReliefGPU.hs">ReliefGPU.hs</a>
           </div>
           <h3 id="shadow-casters">Render depth from the light</h3>
           <p>Build the list of <code>WorldDraw</code> values from the light’s viewpoint. <code>worldWritesDepth</code> selects draws that write depth. <code>shadowCaster</code> keeps the original vertex processing and cutouts while skipping colour writes.</p>
@@ -200,8 +211,8 @@ radius a =
           </figure>
           <p>Call <code>setGamepadInput window True</code> to add gamepads to the same timestamped stream as the keyboard. Recorded steering can reproduce the flight without a connected device. A tap entirely between polls can go unseen.</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/docs/gamepads.md">Controls and migration from 0.3</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.1.0/examples/Gamepads.hs">Monitor source</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.2.0/docs/gamepads.md">Controls and migration from 0.3</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.2.0/examples/Gamepads.hs">Monitor source</a>
           </div>
         </section>
         <section id="input">
