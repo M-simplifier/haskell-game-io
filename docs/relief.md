@@ -179,6 +179,78 @@ When a surface shimmers far from the world origin, check its depth before
 lighting. With a large translation, rounding clip Z and W independently
 can move the reconstructed surface.
 
+Choose one path per draw. Both are opt-in.
+
+| Vertices handed to the shader | Draw matrix | Vertex projection |
+| --- | --- | --- |
+| Model-local, with a separate model matrix | `projectModel camera model` | Ordinary `Transform` |
+| Already in world space | View-projection | `S.projectPosition` |
+
+### Moving models
+
+The silhouette of a rotating panel can stay put while its depth changes
+enough to move a shadow across it. By the time a shader receives a combined
+matrix, the model and camera translations may have rounded independently.
+Keep them separate until the draw.
+
+```haskell
+import GameIO.Graphics.Plan
+
+-- Build once per view. The direction is a vector, e.g. Vec3 0 0 (-1).
+makeCamera :: Float -> Float -> Vec3 -> Vec3 -> Either PlanError RelativeCamera
+makeCamera fov aspect eye forward = do
+  lens <- perspectiveMat4 fov aspect 0.5 850
+  relativeCamera lens eye forward (Vec3 0 1 0)
+
+-- Use each result as the complete matrix for a local mesh.
+drawMatrices :: RelativeCamera -> [Mat4] -> [Mat4]
+drawMatrices camera = map (projectModel camera)
+```
+
+`GameIO.Graphics` also exports these functions. Pass the projection alone
+as `lens`. Supply a direction directly if the camera has one. Adding a
+short direction to a distant eye to create a target can lose precision.
+The projection must have finite entries and the view needs a finite eye
+and a non-degenerate direction and up vector.
+
+The camera stores the projection `P`, orientation `R` and eye. For each
+model `M`, `projectModel` evaluates `P · (R · (T(−eye) · M))`. This costs
+an extra matrix product and a translation per model on the CPU. It uses
+the existing vertex shader and draw layout. `projectModel camera identityMat4`
+recovers the ordinary view-projection. Multiplying that result by a model
+would reintroduce the original rounding error.
+
+Keep the light's matrix for shadow draws. Orthographic paths and existing
+draws are unchanged. Avoid subtracting the eye twice or using an already
+projected model. Sub-pixel offsets already lost in stored world coordinates
+cannot be recovered here.
+
+```powershell
+cabal test geometry-laws --test-show-details=direct
+cabal run relief-gpu
+```
+
+The [geometry test](../test/GeometrySpec.hs) projects a point on a moving,
+rotating and scaled model in 26 poses. A separate Double calculation
+gives its screen position at 1920 × 1280 and its depth. In the tested
+range one D32 step is 2^−24.
+
+| Peak error, GHC 9.14.1 | Ordinary VP × M | `projectModel` |
+| --- | ---: | ---: |
+| Screen position, pixels | 0.003912 | 0.000020 |
+| Depth, D32 steps | 661.26 | 3.31 |
+
+The [offscreen test](../tests/ReliefGPU.hs) renders a moving plate near the
+origin, then shifts the plate and eye together by 14,000 units along Z.
+Translations are exactly representable in Float. It compares D32 samples
+on the GPU before converting the comparison to bytes. On Intel UHD Graphics
+at 192 × 128, the reference covered 18,109 samples over 26 frames. The
+ordinary product differed in depth at 18,109 pixels. The relative path
+matched both coverage and depth at every pixel. This checks translation
+invariance on this fixture. It does not measure the brightness of shadows.
+
+### World-space vertices
+
 ```haskell
 import GameIO.Graphics.Surface qualified as S
 
