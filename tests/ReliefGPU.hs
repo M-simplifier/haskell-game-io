@@ -50,6 +50,7 @@ runChecks output motion = withOffscreenRenderer $ \r -> withCompositor r $ \c ->
     movingStrip r c broad tight stable 0.78 0.72 motion
     movingStrip r c broad tight stable 0.83 0.84 Nothing
     distantCamera r c
+    movingModel r c
     putStrLn "Relief checks passed."
 
 checked :: Show e => Either e a -> IO a
@@ -225,6 +226,54 @@ distantCamera r c = do
         new <- sample (WorldDrawWith mesh program (ShaderInputs [] []) matrix)
         printf "depth at %.0f: ordinary %d, relative %d D32 steps (capped at 255)\n" distance old new
         check "depth after a long translation" (new <= 2)
+
+-- Move a rotating plate and the camera together by 14 km. Compare
+-- the actual D32 samples before the RGBA8 readback. Coverage alone can
+-- remain unchanged while the reconstructed shadow receiver moves.
+movingModel :: Renderer -> Compositor -> IO ()
+movingModel r c = do
+  let size@(w,h) = (192,128)
+      point x y = Vertex x y 0 0 0 pigment
+      compareDepth origin relative ordinary = FragmentShader $
+        let depth slot = S.x (SampleAt slot InterpolatedUV)
+            ref = depth origin
+            different slot = S.choose (Compare EqualF (depth slot) ref) 0 1
+            covered slot = S.choose (Compare Less (depth slot) 1) 1 0
+        in S.v4 (different relative) (different ordinary) (covered origin) (covered relative)
+      inputs = compareDepth <$> sampler (\(a,_,_) -> a) <*> sampler (\(_,b,_) -> b)
+                            <*> sampler (\(_,_,d) -> d)
+  plate <- checked (meshData [point (-4) 2,point 4 2,point 4 (-2),point (-4) (-2)] [0,1,2,0,2,3])
+  lens <- checked (perspectiveMat4 1.1 1.5 0.5 850)
+  bracket (createMesh r plate) (destroyMesh r) $ \mesh ->
+    withScreen r inputs $ \comparePass -> do
+      frames <- forM [0..25 :: Int] $ \i -> do
+        let t = fromIntegral i
+            ray = Vec3 (0.12+0.000035*t) 0.025 (-1)
+            up = Vec3 0 1 0
+            eye = Vec3 (t/32) 1 (14000+t/16)
+            pose at = multiplyMat4 (translateMat4 at) (rotateYMat4 (0.04*t))
+            world = pose (Vec3 (2+t/8) 2 (13980+t/8))
+            local = pose (Vec3 (2+3*t/32) 1 (-20+t/16))
+            layer key matrix = Layer key RGBA8 Full (pure (Frame pigment [WorldDraw mesh Nothing matrix] []))
+            finish = screen comparePass size <$>
+              ((,,) <$> depthOf Source <*> depthOf Surfaces <*> depthOf Developed)
+        rotation <- checked (lookAtMat4 (Vec3 0 0 0) ray up)
+        camera <- checked (relativeCamera lens eye ray up)
+        let reference = multiplyMat4 lens (multiplyMat4 rotation local)
+            absolute = multiplyMat4 (projectModel camera identityMat4) world
+            layers = [layer Source reference, layer Surfaces (projectModel camera world)
+                     ,layer Developed absolute]
+        bytes <- pixelRGBA8 <$> photograph c size (Picture layers finish)
+        let offsets = [0,4..4*w*h-4]
+            count k = length [() | j <- offsets, BS.index bytes (j+k) /= 0]
+            hits = count 2
+        check "rotating plate is visible" (hits > 100 && hits < w*h)
+        check "translated coverage" (all (\j -> BS.index bytes (j+2) == BS.index bytes (j+3)) offsets)
+        check "translated D32" (count 0 == 0)
+        pure (hits,count 1)
+      check "plate changes in projection" (or (zipWith (\a b -> fst a /= fst b) frames (drop 1 frames)))
+      printf "moving model: %d frames, %d covered samples, D32 mismatches ordinary %d / relative 0\n"
+        (length frames) (sum (map fst frames)) (sum (map snd frames))
 
 data Extent = Wide | Local
 

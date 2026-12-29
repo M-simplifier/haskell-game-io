@@ -22,6 +22,9 @@ module GameIO.Graphics.Plan
   , perspectiveMat4
   , orthographicMat4
   , lookAtMat4
+  , RelativeCamera
+  , relativeCamera
+  , projectModel
   , pixelMat4
   , MeshData
   , meshData
@@ -210,6 +213,50 @@ lookAtMat4 eye target up = do
     then Right $ Mat4 (Vec4 rx ux bx 0) (Vec4 ry uy by 0)
       (Vec4 rz uz bz 0) (Vec4 tx ty tz 1)
     else Left DegenerateCamera
+
+-- | Keep the lens, orientation and eye separate until a model is available.
+-- Construct once per view with 'relativeCamera'.
+data RelativeCamera = RelativeCamera !Mat4 !Mat4 !Vec3
+  deriving (Eq, Show)
+
+-- | Supply the projection alone, the world-space eye, the forward
+-- /direction/ and the up vector. For example:
+--
+-- @
+-- lens <- perspectiveMat4 fov aspect near far
+-- camera <- relativeCamera lens eye forward (Vec3 0 1 0)
+-- pure (projectModel camera model)
+-- @
+--
+-- Using a direction avoids adding a short ray to a large eye position.
+-- A non-finite projection gives 'InvalidProjection'. A non-finite eye
+-- or a degenerate frame gives 'DegenerateCamera'.
+relativeCamera :: Mat4 -> Vec3 -> Vec3 -> Vec3 -> Either PlanError RelativeCamera
+relativeCamera lens eye@(Vec3 x y z) forward up
+  | not (all finiteColumn (mat4Columns lens)) = Left InvalidProjection
+  | not (all finite [x,y,z]) = Left DegenerateCamera
+  | otherwise = do
+      basis <- lookAtMat4 (Vec3 0 0 0) forward up
+      pure (RelativeCamera lens basis eye)
+  where
+    finiteColumn (Vec4 a b c d) = all finite [a,b,c,d]
+
+-- | Model space to clip space, for an ordinary vertex transform.
+-- Evaluate @P * (R * (T(-eye) * model))@ in that order. The large
+-- translations cancel before rotation or projection can round them.
+-- Use the result directly with model-local vertices. Applying another
+-- camera-relative transform would subtract the eye twice.
+--
+-- This preserves the precision of the supplied positions. It cannot
+-- recover detail already lost when building the world-space model.
+projectModel :: RelativeCamera -> Mat4 -> Mat4
+projectModel (RelativeCamera lens basis (Vec3 ex ey ez)) (Mat4 a b c d) =
+  multiplyMat4 lens (multiplyMat4 basis local)
+  where
+    -- Left-multiply by a translation. For an affine model only the
+    -- origin moves. The three axis columns have w = 0.
+    local = Mat4 (shift a) (shift b) (shift c) (shift d)
+    shift (Vec4 x y z w) = Vec4 (x-ex*w) (y-ey*w) (z-ez*w) w
 
 pixelMat4 :: Int -> Int -> Either PlanError Mat4
 pixelMat4 width height

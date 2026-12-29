@@ -1,6 +1,7 @@
 module Main (main) where
 
-import Control.Monad (forM_, unless)
+import Control.Monad (forM, forM_, unless)
+import Data.List qualified as List
 import GameIO.Graphics.Geometry
 import GameIO.Graphics.Plan
 
@@ -12,6 +13,7 @@ close a b = norm (minus a b) < 1e-5
 
 main :: IO ()
 main = do
+  movingCamera
   let x = Vec3 1 0 0
       y = Vec3 0 1 0
       z = Vec3 0 0 1
@@ -54,3 +56,59 @@ main = do
     check "grid cardinality" (length (meshVertices mesh) == (m+1)*(n+1)+4 &&
                               meshIndexCount mesh == fromIntegral (6*(m*n+1)))
   putStrLn "Geometry: affine transforms, patch assembly and 144 tessellations passed."
+
+-- Use binary fractions for translations so the inputs themselves retain
+-- the same low bits after the shift. The independent reference rotates
+-- one local point and solves the perspective divide in Double.
+movingCamera :: IO ()
+movingCamera = do
+  let zero = Vec3 0 0 0
+      up = Vec3 0 1 0
+      ahead = Vec3 0 0 (-1)
+      invalid = Vec3 (0/0) 0 0
+      checked result = either (fail . show) pure result
+  lens <- checked (perspectiveMat4 (pi/2) 1.5 0.5 850)
+  forM_ [(invalid,ahead,up),(zero,zero,up),(zero,up,up),(zero,ahead,invalid)] $ \(eye,ray,u) ->
+    check "invalid camera frame" (relativeCamera lens eye ray u == Left DegenerateCamera)
+  check "non-finite lens" (relativeCamera (scaleMat4 invalid) zero ahead up == Left InvalidProjection)
+  sun <- checked (orthographicMat4 30 1 0 80)
+  light <- checked (relativeCamera sun (Vec3 1 2 3) ahead up)
+  check "orthographic projection retains its translation"
+    (projectModel light identityMat4 == multiplyMat4 sun (translateMat4 (Vec3 (-1) (-2) (-3))))
+  samples <- forM [0..25 :: Int] $ \i -> do
+    let t = fromIntegral i
+        yaw = 0.13 + 0.000035*t
+        angle = 0.07*t
+        ray = Vec3 (sin yaw) 0 (-cos yaw)
+        eye = Vec3 (t/64) 2 (14000+t/32)
+        at = Vec3 (4+t/8) 1 (13968+t/16)
+        model = multiplyMat4 (translateMat4 at)
+                  (multiplyMat4 (rotateYMat4 angle) (scaleMat4 (Vec3 2 0.75 1)))
+        vertex = Vec4 1 1 (-0.5) 1
+        toD = realToFrac :: Float -> Double
+        a = toD angle
+        b = toD yaw
+        x = 4 + toD t * 7/64 + 2*cos a - 0.5*sin a
+        z = -32 + toD t/32 - 2*sin a - 0.5*cos a
+        w = x*sin b - z*cos b
+        expectedX = (x*cos b + z*sin b) / (1.5*w)
+        expectedY = 0.25/w
+        depth = (1-0.5/w)/(1-0.5/850)
+        errors matrix =
+          let Vec4 u v d q = transformVec4 matrix vertex
+              pixels = max (960 * abs (toD (u/q) - expectedX)) (640 * abs (toD (v/q) - expectedY))
+          in (pixels, 16777216 * abs (toD (d/q) - depth))
+    camera <- checked (relativeCamera lens eye ray up)
+    basis <- checked (lookAtMat4 zero ray up)
+    let shift = translateMat4 (times (-1) eye)
+        vp = multiplyMat4 lens (multiplyMat4 basis shift)
+        result = projectModel camera model
+        (pixels,steps) = errors result
+    check "identity model recovers the ordinary view-projection" (projectModel camera identityMat4 == vp)
+    check "cancel before rotation and projection"
+      (result == multiplyMat4 lens (multiplyMat4 basis (multiplyMat4 shift model)))
+    check "moving vertex agrees with analytic screen position and D32" (pixels < 0.001 && steps < 4)
+    pure (errors (multiplyMat4 vp model), errors result)
+  let peaks = List.foldl' (\(u,v) (x,y) -> (max u x,max v y)) (0,0)
+  putStrLn ("Peak pixel / D32 error, ordinary then relative: "
+    ++ show (peaks (map fst samples), peaks (map snd samples)))
