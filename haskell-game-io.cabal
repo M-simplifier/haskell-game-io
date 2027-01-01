@@ -1,6 +1,6 @@
 cabal-version: 3.0
 name: haskell-game-io
-version: 0.4.3.0
+version: 0.4.4.0
 synopsis: Composable game rendering and deterministic replay in Haskell
 description: Describe a frame as a graph of pure Haskell expressions, compile typed shaders
     to SPIR-V, and see the same simulation on screen or offscreen. Includes native
@@ -184,6 +184,7 @@ library audio
     GameIO.Audio.Codec.Vorbis
     GameIO.Audio.Codec.VorbisDSP
     GameIO.Audio.Codec.VorbisSetup
+    GameIO.Audio.Gain
     GameIO.Audio.Isolated
     GameIO.Audio.Local
     GameIO.Audio.Mixer
@@ -260,8 +261,10 @@ test-suite audio-mixer
   hs-source-dirs: tests, src/native
   other-modules:
     GameIO.Audio.Codec.Source
+    GameIO.Audio.Gain
     GameIO.Audio.Mixer
     GameIO.Audio.PCM
+    GameIO.Audio.Protocol
     GameIO.Audio.Score
     GameIO.Audio.Types
     GameIO.Audio.Wav

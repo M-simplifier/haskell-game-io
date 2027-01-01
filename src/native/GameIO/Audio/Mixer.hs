@@ -11,6 +11,7 @@ module GameIO.Audio.Mixer
   , readVoice
   , setVoiceMix
   , setVoiceGain
+  , rampVoiceGain
   , setVoicePan
   , pauseVoice
   , resumeVoice
@@ -39,6 +40,7 @@ import Data.Word (Word64)
 import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (peekElemOff, pokeElemOff)
+import GameIO.Audio.Gain qualified as Gain
 import GameIO.Audio.PCM
 import GameIO.Audio.Types
 
@@ -57,7 +59,7 @@ data Voice = Voice !(IORef Registry) !Int !Int !Channels !(IORef Playback)
 
 data Playback = Playback
   { playbackStatus :: !VoiceStatus
-  , playbackGain :: !Float
+  , playbackGain :: !Gain.Gain
   , playbackPan :: !Float
   , playbackCursor :: !Cursor
   , playbackRevision :: !Word64
@@ -103,7 +105,7 @@ playClip mixer = playClipAt mixer Nothing
 playClipAt :: Mixer -> Maybe AudioFrame -> PCM -> VoiceOptions -> IO Voice
 playClipAt mixer start pcm (VoiceOptions loopMode gain pan) =
   registerVoice mixer start (pcmSampleRate pcm) (pcmChannels pcm)
-    (Playback VoicePlaying gain pan (Cursor 0 0) 0 (Clip pcm loopMode))
+    (Playback VoicePlaying (Gain.initial gain) pan (Cursor 0 0) 0 (Clip pcm loopMode))
 
 -- | Streams start paused so the producer can queue samples before playback.
 openMixerStream :: Mixer -> Int -> Channels -> Int -> IO AudioStream
@@ -112,7 +114,7 @@ openMixerStream mixer rate channels capacity = do
   unless (capacity > 0 && capacity <= maxBound `quot` (4 * channelCount channels)) $
     throwIO (InvalidFrameCount capacity)
   let source = Stream (StreamQueue capacity 0 0 Seq.empty MoreChunks)
-      playback = Playback VoicePaused 1 0 (Cursor 0 0) 0 source
+      playback = Playback VoicePaused (Gain.initial 1) 0 (Cursor 0 0) 0 source
   AudioStream <$> registerVoice mixer Nothing rate channels playback
 
 registerVoice :: Mixer -> Maybe AudioFrame -> Int -> Channels -> Playback -> IO Voice
@@ -140,17 +142,21 @@ readVoice :: Voice -> IO VoiceSnapshot
 readVoice (Voice _ _ rate _ ref) = do
   playback <- readIORef ref
   let Cursor frame _ = playbackCursor playback
-  pure (VoiceSnapshot (playbackStatus playback) frame rate (playbackGain playback) (playbackPan playback))
+  pure (VoiceSnapshot (playbackStatus playback) frame rate (Gain.level (playbackGain playback)) (playbackPan playback))
 
 setVoiceMix :: Voice -> Float -> Float -> IO ()
 setVoiceMix voice gain pan = do
   either throwIO pure (checkGain gain >> checkPan pan)
-  updateLive voice (\playback -> Right (playback {playbackGain = gain, playbackPan = pan}, ()))
+  updateLive voice $ \p -> Right (p {playbackGain = Gain.jump gain (playbackGain p), playbackPan = pan}, ())
 
 setVoiceGain :: Voice -> Float -> IO ()
-setVoiceGain voice gain = do
+setVoiceGain voice gain = rampVoiceGain voice gain 0
+
+rampVoiceGain :: Voice -> Float -> Int -> IO ()
+rampVoiceGain voice gain frames = do
   either throwIO pure (checkGain gain)
-  updateLive voice (\playback -> Right (playback {playbackGain = gain}, ()))
+  when (frames < 0) (throwIO (InvalidFrameCount frames))
+  updateLive voice $ \p -> Right (p {playbackGain = Gain.ramp gain frames (playbackGain p)}, ())
 
 setVoicePan :: Voice -> Float -> IO ()
 setVoicePan voice pan = do
@@ -310,35 +316,43 @@ mixVoice outputRate output from endExclusive voice@(Voice _ _ sourceRate _ ref) 
     else do
       let gain = playbackGain playback
           pan = playbackPan playback
-          leftGain = gain * (1 - max 0 pan)
-          rightGain = gain * (1 + min 0 pan)
-          spanMixer = mixSpan output outputRate sourceRate leftGain rightGain endExclusive
+          balance g = (g * (1 - max 0 pan), g * (1 + min 0 pan))
+          -- All chunks in the packet share the voice's first output frame.
+          -- Saturate mixSpan here so GHC can specialise both inner loops
+          -- without allocating gain pairs at audio rate.
+          spanMixer pcm boundary start position = case Gain.constantLevel gain of
+            Just value -> mixSpan output outputRate sourceRate (const (balance value))
+              endExclusive pcm boundary start position
+            Nothing -> mixSpan output outputRate sourceRate
+              (\i -> balance (Gain.at gain (i - from + 1))) endExclusive pcm boundary start position
           cursor = playbackCursor playback
-          revision = playbackRevision playback
+          commit through = commitCursor voice (playbackRevision playback) gain (through - from)
       case playbackSource playback of
         Clip pcm loopMode -> do
           let boundary = if loopMode == Loop then LoopBoundary else HoldBoundary
-          SpanResult _ next@(Cursor nextFrame _) <- spanMixer pcm boundary from cursor
+          SpanResult through next@(Cursor nextFrame _) <- spanMixer pcm boundary from cursor
           let ended = nextFrame >= pcmFrames pcm
-          commitCursor voice revision (if ended then Cursor (pcmFrames pcm) 0 else next) ended
+          commit through (if ended then Cursor (pcmFrames pcm) 0 else next) ended
           pure 0
         Stream queue -> do
           SpanResult mixedThrough next@(Cursor nextFrame _) <-
             mixStream spanMixer queue from cursor (queueChunks queue)
           let ended = queueEnd queue == EndOfStream && nextFrame >= queueWrittenThrough queue
               finalCursor = if ended then Cursor (queueWrittenThrough queue) 0 else next
-          commitCursor voice revision finalCursor ended
+          commit mixedThrough finalCursor ended
           pure (if ended then 0 else fromIntegral (endExclusive - mixedThrough))
         Retired -> pure 0
 
-commitCursor :: Voice -> Word64 -> Cursor -> Bool -> IO ()
-commitCursor voice@(Voice _ _ _ _ ref) revision next@(Cursor frame _) ended = do
+commitCursor :: Voice -> Word64 -> Gain.Gain -> Int -> Cursor -> Bool -> IO ()
+commitCursor voice@(Voice _ _ _ _ ref) revision gain count next@(Cursor frame _) ended = do
   remove <- atomicModifyIORef' ref $ \current ->
-    let advanced = current {playbackCursor = next}
-    in if playbackRevision current /= revision
-      then (current, False)
-      else case playbackSource current of
+    let mixed = current {playbackGain = Gain.commit count gain (playbackGain current)}
+        advanced = mixed {playbackCursor = next}
+    in case playbackSource current of
         Retired -> (current, False)
+        -- A seek or stream reset owns the new source cursor. The samples
+        -- already mixed still belong to the output gain timeline.
+        _ | playbackRevision current /= revision -> (mixed, False)
         _ | ended -> (retired VoiceEnded advanced, True)
         Clip _ _ -> (advanced, False)
         Stream queue ->
@@ -380,9 +394,9 @@ mixStream spanMixer queue = go
           then go mixedThrough next remaining
           else pure (SpanResult mixedThrough next)
 
-mixSpan :: Ptr Float -> Int -> Int -> Float -> Float -> Int
+mixSpan :: Ptr Float -> Int -> Int -> (Int -> (Float, Float)) -> Int
   -> PCM -> Boundary -> Int -> Cursor -> IO SpanResult
-mixSpan output outputRate sourceRate leftGain rightGain endExclusive pcm boundary from (Cursor initialFrame initialFraction) =
+mixSpan output outputRate sourceRate gains endExclusive pcm boundary from (Cursor initialFrame initialFraction) =
   withPCMSamples pcm $ \input ->
     let channels = channelCount (pcmChannels pcm)
         frames = pcmFrames pcm
@@ -393,6 +407,7 @@ mixSpan output outputRate sourceRate leftGain rightGain endExclusive pcm boundar
           | frame == lastFrame && fraction /= 0 && boundary == OpenBoundary =
               pure (SpanResult outputFrame (Cursor frame fraction))
           | otherwise = do
+              let (leftGain, rightGain) = gains outputFrame
               (left, right) <- readStereo input channels frame
               if fraction == 0
                 then addStereo output outputFrame (left * leftGain) (right * rightGain)

@@ -15,6 +15,7 @@ module GameIO.Audio.Local
   , readVoice
   , setVoiceMix
   , setVoiceGain
+  , rampVoiceGain
   , setVoicePan
   , pauseVoice
   , resumeVoice

@@ -62,6 +62,7 @@ module GameIO.Audio
   , readVoice
   , setVoiceMix
   , setVoiceGain
+  , rampVoiceGain
   , setVoicePan
   , pauseVoice
   , resumeVoice
@@ -183,6 +184,20 @@ setVoiceMix voice gain pan =
 
 setVoiceGain :: Voice -> Float -> IO ()
 setVoiceGain voice gain = control voice (\local -> Local.setVoiceGain local gain) (Wire.SetGain gain)
+
+-- | Move from the last mixed level to the requested linear gain (0 to 1)
+-- over the given number of stereo output frames. The Nth frame reaches
+-- the target. Zero is immediate. Negative durations raise 'InvalidFrameCount'.
+--
+-- Retargeting starts from the current level. Repeating the same destination
+-- and duration preserves a running ramp. Pausing or running out of stream
+-- data holds its progress. 'setVoiceGain' and 'setVoiceMix' cancel a ramp.
+-- 'readVoice' reports the mixed level, before any device queue latency.
+-- At 48 kHz, @rampVoiceGain voice 0 2400@ fades to silence in 50 ms.
+-- The silent voice keeps playing until stopped or its source ends.
+rampVoiceGain :: Voice -> Float -> Int -> IO ()
+rampVoiceGain voice gain frames =
+  control voice (\local -> Local.rampVoiceGain local gain frames) (Wire.RampGain gain frames)
 
 setVoicePan :: Voice -> Float -> IO ()
 setVoicePan voice pan = control voice (\local -> Local.setVoicePan local pan) (Wire.SetPan pan)

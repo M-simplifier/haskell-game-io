@@ -66,6 +66,8 @@ data VoiceCommand
   | Available
   | Reset
   | Finish
+  -- Append commands to preserve the binary tags used by older clients.
+  | RampGain !Float !Int
   deriving stock Generic
   deriving anyclass Binary
 

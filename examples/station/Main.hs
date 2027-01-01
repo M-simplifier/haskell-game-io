@@ -244,15 +244,15 @@ advanceAudio now visible transport (Playback audio voice checked state) = do
         Audio.AudioFailed failure -> throwIO failure
         Audio.AudioClosed -> throwIO Audio.AudioNotRunning
       pure now
-  Playback audio voice nextCheck <$> updateVoice voice now visible transport state
+  Playback audio voice nextCheck <$> updateVoice audio voice now visible transport state
 
 -- The wall clock owns the scene. The loop runs continuously in the mixer
 -- while playing, including across t=24. Deliberate seeks and device drift
 -- reset the source cursor, then restore gain gradually.
-data VoiceState = VoiceState !Bool !Int !Float !Word64 !Word64
+data VoiceState = VoiceState !Bool !Int !Float !Word64
 
-updateVoice :: Audio.Voice -> Word64 -> Bool -> T.Transport -> VoiceState -> IO VoiceState
-updateVoice voice now visible transport (VoiceState running revision previousGain lastUpdate lastProbe) = do
+updateVoice :: Audio.Audio -> Audio.Voice -> Word64 -> Bool -> T.Transport -> VoiceState -> IO VoiceState
+updateVoice audio voice now visible transport (VoiceState running revision previousTarget lastProbe) = do
   settled <- if active && running && T.elapsedSeconds lastProbe now >= 1
     then do
       snapshot <- Audio.readVoice voice
@@ -261,21 +261,17 @@ updateVoice voice now visible transport (VoiceState running revision previousGai
     else pure (True, lastProbe)
   let (inSync, probed) = settled
       restart = active && (not running || revision /= T.seekRevision transport || not inSync)
-      startingGain = if restart then 0 else previousGain
-      step = min 1 (fromRational (T.elapsedSeconds lastUpdate now) / 0.07)
       goal = if T.muted transport then 0 else T.volume transport
-      nextGain = let blended = startingGain + step * (goal - startingGain)
-                 in if abs (goal-blended) < 0.003 then goal else blended
   when (running && (not active || restart)) $ do
     Audio.setVoiceGain voice 0
     Audio.pauseVoice voice
-  when restart $ do
-    Audio.seekVoice voice cursor
-    Audio.resumeVoice voice
-  when (active && not restart && nextGain /= previousGain) $
-    Audio.setVoiceGain voice nextGain
+  when restart (Audio.seekVoice voice cursor)
+  when (active && (restart || goal /= previousTarget)) $ do
+    outputRate <- Audio.audioSampleRate <$> Audio.readAudioFormat audio
+    Audio.rampVoiceGain voice goal ((outputRate * 70 + 500) `div` 1000)
+  when restart (Audio.resumeVoice voice)
   pure (VoiceState active (T.seekRevision transport)
-    (if active && not restart then nextGain else 0) now (if restart then now else probed))
+    (if active then goal else 0) (if restart then now else probed))
   where
     active = visible && T.playback transport == T.Playing
     rate = Nocturne.sampleRate
@@ -308,7 +304,7 @@ play settings = do
                 start <- getMonotonicTimeNSec
                 let first = T.begin start (sceneOrigin scene) (sceneParallax scene)
                       (sceneRain scene) (playVolume settings) (playSilent settings)
-                    mixer = fmap (\(a,v) -> Playback a v start (VoiceState False 0 0 start start)) source
+                    mixer = fmap (\(a,v) -> Playback a v start (VoiceState False 0 0 start)) source
                     unavailable = not (isJust source || playSilent settings)
                     banner = if unavailable then Just ("No audio device", start) else Nothing
                     finish frames state now audioOn = do

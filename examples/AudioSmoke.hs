@@ -12,7 +12,42 @@ main = do
   case args of
     [] -> smoke withAudio
     ["--worker", executable] -> smoke (withIsolatedAudio executable)
-    _ -> fail "Usage: audio-smoke [--worker WORKER_EXE]"
+    ["--silent-ramps"] -> ramps withAudio
+    ["--worker", executable, "--silent-ramps"] -> ramps (withIsolatedAudio executable)
+    _ -> fail "Usage: audio-smoke [--worker WORKER_EXE] [--silent-ramps]"
+
+-- Exercise the real endpoint and command transport using only zero samples.
+-- The offline mixer test checks the amplitudes themselves.
+ramps :: (AudioConfig -> (Audio -> IO ()) -> IO ()) -> IO ()
+ramps withDevice = withDevice defaultAudioConfig $ \audio -> do
+  rate <- audioSampleRate <$> readAudioFormat audio
+  let frames ms = round (fromIntegral (rate * ms) / 1000 :: Double)
+  options <- either throwIO pure (voiceOptions Loop 0 0)
+  loop <- generatePCM 44100 Mono 101 (const 0)
+  clip <- playSound audio loop options
+  stream <- openStream audio 24000 Mono 96000
+  let bed = streamVoice stream
+  block <- generatePCM 24000 Mono 96000 (const 0)
+  written <- writeStream stream block
+  unless (written == pcmFrames block) (fail "Stream block rejected")
+  setVoiceGain bed 0
+  resumeVoice bed
+  let voices = [clip, bed]
+  mapM_ (\v -> rampVoiceGain v 1 (frames 840)) voices
+  middle <- untilGains voices (\g -> g > 0 && g < 1) 300
+  mapM_ (\v -> rampVoiceGain v 0 (frames 420)) voices
+  _ <- untilGains voices (== 0) 300
+  mapM_ pauseVoice voices
+  putStrLn ("Reversed loop and stream from " ++ show middle ++ " to silence")
+  where
+    untilGains :: [Voice] -> (Float -> Bool) -> Int -> IO [Float]
+    untilGains voices ready remaining = do
+      snapshots <- traverse readVoice voices
+      let levels = map voiceGain snapshots
+      unless (all ((== VoicePlaying) . voiceStatus) snapshots) (fail (show snapshots))
+      if all ready levels then pure levels
+      else if remaining == 0 then fail (show snapshots)
+      else threadDelay 5000 >> untilGains voices ready (remaining - 1)
 
 smoke :: (AudioConfig -> (Audio -> IO ()) -> IO ()) -> IO ()
 smoke withDevice = do

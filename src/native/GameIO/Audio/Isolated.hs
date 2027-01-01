@@ -400,6 +400,7 @@ applyVoice :: VoiceCommand -> HeldVoice -> IO Reply
 applyVoice operation (HeldVoice voice stream) = case operation of
   QueryVoice -> Snapshot <$> Local.readVoice voice
   SetGain value -> acknowledge (Local.setVoiceGain voice value)
+  RampGain value frames -> acknowledge (Local.rampVoiceGain voice value frames)
   SetPan value -> acknowledge (Local.setVoicePan voice value)
   SetMix gain pan -> acknowledge (Local.setVoiceMix voice gain pan)
   Pause -> acknowledge (Local.pauseVoice voice)

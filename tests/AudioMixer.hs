@@ -3,7 +3,8 @@
 module Main (main) where
 
 import Control.Exception (bracket, throwIO, try)
-import Control.Monad (forM_, unless)
+import Control.Monad (foldM, forM_, unless)
+import Data.Binary qualified as Binary
 import Data.Binary.Put
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
@@ -11,8 +12,10 @@ import Data.Int (Int16)
 import Data.List qualified as List
 import Data.Ratio ((%))
 import Foreign.Marshal.Array (allocaArray, peekArray)
+import GameIO.Audio.Gain qualified as Gain
 import GameIO.Audio.Mixer
 import GameIO.Audio.PCM
+import GameIO.Audio.Protocol qualified as Wire
 import GameIO.Audio.Score
 import GameIO.Audio.Types
 import GameIO.Audio.Wav
@@ -22,11 +25,148 @@ import System.IO (hClose, openBinaryTempFile)
 main :: IO ()
 main = do
   schedulingLaw
+  gainLaw
+  rapidGainLaw
+  gainEditLaw
+  streamGainLaw
+  gainWireLaw
   streamLaw
   transportLaw
   wavLaw
   scoreLaw
-  putStrLn "Audio mixer, scheduling, streams and WAV checks passed"
+  putStrLn "Audio mixer, gain ramps, scheduling, streams and WAV checks passed"
+
+-- Use a constant input to measure every coefficient independently of
+-- interpolation. The loop is shorter than a single packet.
+gainLaw :: IO ()
+gainLaw = do
+  let run sizes = withMixer 48000 $ \mixer -> do
+        pcm <- pcmFromSamples 44100 Stereo [1,-1,1,-1,1,-1]
+        v <- schedule mixer 7 pcm Loop 0 0.25
+        rampVoiceGain v 1 40320
+        open <- concat <$> traverse (render mixer) sizes
+        full <- readVoice v
+        rampVoiceGain v 0 20160
+        shut <- concat <$> traverse (render mixer) [3,127,1,20027,1]
+        lastStep <- readVoice v
+        silent <- render mixer 5
+        final <- readVoice v
+        check "fade ends exactly, silent loop stays live"
+          (voiceGain full == 1 && voiceGain lastStep > 0 && voiceGain final == 0
+            && voiceStatus final == VoicePlaying && all (== 0) silent)
+        pure (open ++ shut ++ silent)
+      frame g = [0.75 * g, -g]
+      expected = replicate 14 0
+        ++ concatMap (frame . fromRational . (% 40320)) [1..40320]
+        ++ concatMap (frame . fromRational . (% 20160)) [20159,20158..1]
+        ++ replicate 10 0
+  block <- run [40327]
+  split <- run ([2,5] ++ replicate 84 480)
+  check "sample gain is invariant under callback boundaries" (block == split)
+  check "840 and 420 ms at the output rate, exact pan and endpoints" (block == expected)
+  withMixer 48000 $ \mixer -> do
+    pcm <- pcmFromSamples 48000 Mono [1]
+    v <- schedule mixer 0 pcm Loop 0 0
+    rampVoiceGain v 1 8
+    check "first three frames" . (== [0.125,0.125,0.25,0.25,0.375,0.375]) =<< render mixer 3
+    rampVoiceGain v 0 3
+    setVoicePan v 1
+    check "reverse from the last mixed value" . (== [0,0.25]) =<< render mixer 1
+    rampVoiceGain v 0 3
+    check "same command does not extend a ramp" . (== [0,0.125,0,0]) =<< render mixer 2
+    rampVoiceGain v 1 1
+    check "one frame" . (== [0,1]) =<< render mixer 1
+    rampVoiceGain v 0 0
+    check "zero duration is immediate" . (== 0) . voiceGain =<< readVoice v
+    rampVoiceGain v 1 5
+    check "negative duration" . (== Left (InvalidFrameCount (-1))) =<< try (rampVoiceGain v 1 (-1))
+    check "invalid gain" . (== Left (InvalidGain 2)) =<< try (rampVoiceGain v 2 1)
+    nan <- try (rampVoiceGain v (0/0) 5)
+    check "nonfinite gain" (case nan of Left (InvalidGain f) -> isNaN f; _ -> False)
+    check "rejected controls leave the fade intact" . (== [0,0.2]) =<< render mixer 1
+    setVoiceGain v 0.5
+    check "manual gain overrides a fade" . (== [0,0.5,0,0.5]) =<< render mixer 2
+    rampVoiceGain v 0 4
+    setVoiceMix v 0.25 0
+    check "manual mix overrides a fade" . (== replicate 6 0.25) =<< render mixer 3
+    stopVoice v
+    check "inactive voice" . (== Left VoiceInactive) =<< try (rampVoiceGain v 1 8)
+
+-- Change direction at irregular points inside resampled loops. A repaint
+-- between two clicks must not restart the requested duration.
+rapidGainLaw :: IO ()
+rapidGainLaw = withMixer 48000 $ \mixer -> do
+  pcm <- pcmFromSamples 32000 Mono [1,1]
+  voice <- schedule mixer 0 pcm Loop 0 0
+  let click start i = do
+        let (target, duration) = if even i then (1, 40320) else (0, 20160)
+            frames = 2 + (i * 271) `mod` 1511
+            step k = fromRational $
+              (toRational start * fromIntegral (duration - k) + toRational target * fromIntegral k)
+              / fromIntegral duration
+            expected = concatMap (replicate 2 . step) [1..frames]
+        rampVoiceGain voice target duration
+        first <- render mixer 1
+        rampVoiceGain voice target duration
+        rest <- render mixer (frames - 1)
+        check "rapid retargeting follows every sample" (near expected (first ++ rest))
+        level <- voiceGain <$> readVoice voice
+        check "last committed level" (level == step frames)
+        pure level
+  _ <- foldM click (0 :: Float) [0..95 :: Int]
+  pure ()
+
+-- Deterministically interleave controls between a packet snapshot and its
+-- commit. No scheduler timing or live endpoint is needed to hit this race.
+gainEditLaw :: IO ()
+gainEditLaw = do
+  let before = Gain.ramp 1 8 (Gain.initial 0)
+      during = Gain.ramp 0 4 (Gain.ramp 0.9 7 before)
+      next = Gain.commit 4 before during
+      manual = Gain.ramp 1 2 (Gain.jump 0 before)
+      long = Gain.ramp 0 maxBound (Gain.initial 1)
+  check "reverse during a packet, last edit wins"
+    (map (Gain.at next) [0..4] == [0.5,0.375,0.25,0.125,0])
+  check "in-flight commit cannot undo a hard edit followed by a ramp"
+    (map (Gain.at (Gain.commit 4 before manual)) [0..2] == [0,0.5,1])
+  let late = Gain.commit (maxBound - 1) long long
+  check "frame arithmetic does not wrap" (Gain.level late > 0 && Gain.at late 2 == 0)
+
+streamGainLaw :: IO ()
+streamGainLaw = withMixer 48000 $ \mixer -> do
+  stream <- openMixerStream mixer 24000 Mono 8
+  let v = streamVoice stream
+      feed = pcmFromSamples 24000 Mono [1] >>= writeStream stream
+  setVoiceGain v 0
+  rampVoiceGain v 1 8
+  _ <- feed
+  check "paused stream" . (== replicate 10 0) =<< render mixer 5
+  resumeVoice v
+  (first, report) <- renderReport mixer 4
+  check "starvation holds the gain clock" (first == [0.125,0.125,0,0,0,0,0,0] && report == MixReport 3)
+  check "snapshot tracks actual progress" . (== 0.125) . voiceGain =<< readVoice v
+  _ <- feed
+  _ <- feed
+  check "cross a chunk boundary" . (== [0.25,0.25,0.375,0.375,0.5,0.5]) =<< render mixer 3
+  pauseVoice v
+  resetStream stream
+  _ <- render mixer 8
+  _ <- feed
+  finishStream stream
+  resumeVoice v
+  check "reset preserves gain, EOF counts actual output only"
+    . (== [0.625,0.625,0.75,0.75,0,0]) =<< render mixer 3
+  check "short stream ends mid-ramp" . (== VoiceSnapshot VoiceEnded 1 24000 0.75 0) =<< readVoice v
+
+gainWireLaw :: IO ()
+gainWireLaw = do
+  let message = Wire.Request 41 [] (Wire.ControlVoice 7 (Wire.RampGain 0.375 40320))
+  check "worker round trip" $ case Binary.decode (Binary.encode message) of
+    Wire.Request 41 [] (Wire.ControlVoice 7 (Wire.RampGain 0.375 40320)) -> True
+    _ -> False
+  check "existing voice command tags" $
+    map (BL.take 1 . Binary.encode) [Wire.QueryVoice, Wire.SetGain 0, Wire.Finish]
+      == map BL.singleton [0,1,11]
 
 schedulingLaw :: IO ()
 schedulingLaw = do
