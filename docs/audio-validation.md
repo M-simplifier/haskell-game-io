@@ -36,12 +36,63 @@ MPEG-1, MPEG-2 and MPEG-2.5 Layer III with indexed bitrates and
 LAME-compatible gapless metadata. Free-format MP3, 8 kHz mixed blocks and
 Vorbis floor 0 return structured errors. See [codec notices](../licenses/audio-codecs.txt).
 
+## Voice gain
+
+Start a loop at gain zero. When a door opens, bring the sound up in 840 ms.
+When it closes, fade out in 420 ms. Call `fade` once per change, even if the
+previous fade is still running.
+
+```haskell
+import GameIO.Audio
+
+fade :: Audio -> Voice -> Bool -> IO ()
+fade audio voice opening = do
+  hz <- audioSampleRate <$> readAudioFormat audio
+  let ms = if opening then 840 else 420
+      frames = (hz * ms + 500) `div` 1000
+  rampVoiceGain voice (if opening then 1 else 0) frames
+```
+
+The duration counts stereo **output** frames. At 48 kHz these fades take
+40,320 and 20,160 frames, even for a mono source at 44.1 kHz. Both channels
+share one linear gain between 0 and 1. For a fade of N frames the next mixed
+frame takes the first of N equal steps and frame N hits the target exactly.
+Zero frames sets the gain immediately. A negative count raises `InvalidFrameCount`.
+
+A new target starts from the last level mixed, including any packet already
+being rendered. Repeating a target with the same duration leaves the fade on
+course. `setVoicePan` preserves the fade. `setVoiceGain` and `setVoiceMix`
+replace it immediately. Loop boundaries, stream blocks and output packets
+can all fall inside a fade.
+
+To pause a loop at silence, check `voiceGain <$> readVoice voice` on your
+control thread. If the door is still closed and the result is `0`, call
+`pauseVoice voice`. The value is the current mixed gain. Already queued
+audio may still be playing. A silent voice keeps advancing by default.
+For a paused loop, request the next fade and call `resumeVoice voice`.
+Progress waits for a scheduled start, a resume or more stream data. Keep
+feeding a stream until the fade finishes. A source that ends early can
+stop before it reaches the target.
+
+Use a matching `gameio-audio-worker` for isolated playback. The worker in
+0.4.3.0 predates the fade command. [Last Platform](../examples/station/Main.hs)
+uses the same API for its volume slider.
+
 ## Reproduce the checks
 
 ```powershell
 cabal test audio-mixer
 cabal build exe:gameio-audio-worker exe:audio-smoke
 $worker = cabal list-bin exe:gameio-audio-worker
+cabal run exe:audio-smoke -- --silent-ramps
+cabal run exe:audio-smoke -- --worker $worker --silent-ramps
+```
+
+`audio-mixer` checks the samples offline. Both `--silent-ramps` runs open
+the audio device with zero PCM, reverse a loop and a stream during fade-in
+and check their gain before pausing. For the audible smoke test, run
+
+```powershell
 cabal run exe:audio-smoke -- --worker $worker
 ```
 

@@ -19,6 +19,11 @@ the controls. The strip fades while the scene is playing.
 | Enter or leave full screen | **F11** |
 | Close | **Esc** |
 
+The native player fades the score in over 70 ms on start, resume and seek.
+The volume slider and mute button use the same interval. Moving the slider
+again during a fade redirects it from the current level. Pause takes effect
+immediately. [How the mixer handles a fade](audio-validation.md#voice-gain)
+
 Photographs go to `Pictures\Last Platform` in your home folder. Each
 PNG records the scene, including your camera and rain choices, without
 the transport strip. To use a different folder, launch with

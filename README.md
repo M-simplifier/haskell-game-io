@@ -5,7 +5,7 @@ the player in Haskell. Run the same scene in a window, photograph a single
 tick from five angles, or follow the depth of a pixel through the renderer.
 
 [**Watch Last Platform**](https://m-simplifier.github.io/haskell-game-io/last-platform-en.html) ·
-[**Windows x64 download**](https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.4.3.0) ·
+[**Windows x64 download**](https://github.com/M-simplifier/haskell-game-io/releases/tag/v0.4.4.0) ·
 [**日本語の技術解説**](https://m-simplifier.github.io/haskell-game-io/implementation.html)
 
 Use [GitHub Issues](https://github.com/M-simplifier/haskell-game-io/issues) for
@@ -16,6 +16,13 @@ requests, code or patches. [How to report a problem](CONTRIBUTING.md)
 不具合の報告、機能の要望、議論は [GitHub Issues](https://github.com/M-simplifier/haskell-game-io/issues) でのみ受け付けています。
 変更は保守チームが自ら実装します。外部からのプルリクエスト、コード、パッチは受け付けていません。
 [報告の書き方](CONTRIBUTING.md)
+
+## Fade a playing sound · 0.4.4.0
+
+At 48 kHz, `rampVoiceGain voice 0 2400` fades a loop or stream to silence
+in 50 ms. Change your mind halfway through? Call `rampVoiceGain voice 1 2400`
+to come back up from the level the mixer reached. The playback cursor keeps
+moving. [Try the fade and check when it finishes](docs/audio-validation.md#voice-gain).
 
 ## Moving models far from the origin · 0.4.3.0
 

@@ -163,7 +163,7 @@ radius a =
           <div class="sources">
             <a href="en.html#release">Compare the two views</a>
             <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/examples/Sunbreak.hs">Sunbreak.hs</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/docs/relief.md">Add Relief to a scene</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/docs/relief.md">Add Relief to a scene</a>
           </div>
           <h3 id="moving-models">Keep a rotating panel steady 14 km from the origin</h3>
           <p>Move the camera and the panel together by 14 km. The image should stay the same. Yet rounding large translations can change depth even when the outline barely moves. Shadows reconstructed from that depth can flicker.</p>
@@ -174,8 +174,8 @@ radius a =
           <p>The renderer subtracts the eye position from the model origin before rotation and projection. In 26 frames on Intel UHD Graphics, 18,109 depth samples changed with the ordinary matrix product. The relative path matched every pixel of the original coverage and depth.</p>
           <p>For vertices already in world space, use <code>S.projectPosition</code> instead. Combining the two paths would subtract the eye twice. Keep the light’s matrix for shadow draws.</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/docs/relief.md#moving-models">Example and measurements</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/test/GeometrySpec.hs">Screen position and depth test</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/docs/relief.md#moving-models">Example and measurements</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/test/GeometrySpec.hs">Screen position and depth test</a>
           </div>
           <h3 id="motion-contact">When a moving edge casts a second line</h3>
           <p>Follow the two-pixel strip to the right. In the first two columns faint lines move beside it. Widely spaced samples pick up the strip at several offsets. All three columns use only the current frame.</p>
@@ -185,7 +185,7 @@ radius a =
           </figure>
           <p>Render the same frame with <code>contactStrength = 0</code>. If the extra lines disappear, try <code>R.withStableRelief renderer</code>. It keeps samples within two pixels on either axis. Wider shadows in corners and on steps become lighter.</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/docs/relief.md#contact-in-motion">Test the strip and a camera 14 km from the origin</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/docs/relief.md#contact-in-motion">Test the strip and a camera 14 km from the origin</a>
           </div>
           <h3 id="contact">A suspended strip and a folded sheet</h3>
           <p>The blue strip floats above the card. Both edges of the orange sheet touch the card. Its crease rises to the height of the strip.</p>
@@ -195,8 +195,8 @@ radius a =
           </figure>
           <p>If a thin object leaves a dark fringe, try <code>R.withReliefMode renderer R.TightContact</code>. It takes samples on opposite sides of the pixel and fades the whole pair when either depth jumps. Compare steep steps and ledges too, as they can lose some shadow. <code>R.withRelief renderer</code> keeps the original shading.</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/docs/relief.md#choose-a-contact-mode">Render and measure the comparison</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/tests/ReliefGPU.hs">ReliefGPU.hs</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/docs/relief.md#choose-a-contact-mode">Render and measure the comparison</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/tests/ReliefGPU.hs">ReliefGPU.hs</a>
           </div>
           <h3 id="shadow-casters">Render depth from the light</h3>
           <p>Build the list of <code>WorldDraw</code> values from the light’s viewpoint. <code>worldWritesDepth</code> selects draws that write depth. <code>shadowCaster</code> keeps the original vertex processing and cutouts while skipping colour writes.</p>
@@ -222,8 +222,8 @@ radius a =
           </figure>
           <p>Call <code>setGamepadInput window True</code> to add gamepads to the same timestamped stream as the keyboard. Recorded steering can reproduce the flight without a connected device. A tap entirely between polls can go unseen.</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/docs/gamepads.md">Controls and migration from 0.3</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/examples/Gamepads.hs">Monitor source</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/docs/gamepads.md">Controls and migration from 0.3</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/examples/Gamepads.hs">Monitor source</a>
           </div>
         </section>
         <section id="input">
@@ -246,6 +246,17 @@ radius a =
           <p>At 48 kHz, ten seconds corresponds to audio frame 480,000, counting from zero. Each frame holds a left and a right sample. The mixer can schedule commands in these units, keeping the starting position intact when a buffer is split.</p>
           <p>When you actually hear the note also depends on device and player latency.</p>
           <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/tidal/Tidal/Sound.hs">Sound.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/audio-validation.md">Audio checks</a></div>
+          <h3 id="voice-gain">What if you reopen the door halfway through a fade?</h3>
+          <p>Open the door and the sound outside rises over 840 ms. Close it and the sound falls away in 420 ms. Open it again halfway through and the sound rises from the level it reached. The recording keeps playing throughout.</p>
+          <pre class="sample"><code>-- At 48 kHz output
+door True  v = rampVoiceGain v 1 40320
+door False v = rampVoiceGain v 0 20160</code></pre>
+          <p>Start the loop at zero gain and call <code>door</code> once per change. The last argument to <code>rampVoiceGain</code> in <code>GameIO.Audio</code> counts output frames. Each stereo pair takes one step towards the target. If a stream runs out of data, the fade waits for the next block.</p>
+          <p>If the door is still closed when <code>voiceGain &lt;$&gt; readVoice v</code> reaches zero, you can pause just this sound with <code>pauseVoice v</code>. The value tracks the last mixed frame. The device can still have audio queued.</p>
+          <div class="sources">
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/docs/audio-validation.md#voice-gain">Calculate the duration and check a fade</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/examples/AudioSmoke.hs">Silent loop and stream example</a>
+          </div>
         </section>
         <section id="ffi">
           <h2>Where Haskell meets Windows</h2>

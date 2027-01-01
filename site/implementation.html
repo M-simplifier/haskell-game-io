@@ -163,7 +163,7 @@ radius a =
           <div class="sources">
             <a href="./#release">夕景を見比べる</a>
             <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.3.1.0/examples/Sunbreak.hs">Sunbreak.hs</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/docs/relief.md">Relief の組み込み方</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/docs/relief.md">Relief の組み込み方</a>
           </div>
           <h3 id="moving-models">原点から14 km離れても、回る板の奥行きを保つ</h3>
           <p>回る板とカメラをそろって14 km移したら、画面には同じものが映るはずです。ところが、輪郭がほぼ同じでも、奥行きの値にはずれが生じます。その値から影の位置を求めると、板の表面がちらつくことがあります。</p>
@@ -174,8 +174,8 @@ radius a =
           <p>モデルの原点からカメラの位置を先に引き、それから回転と投影を行います。Intel UHD Graphicsで板を26コマ描くと、従来の計算で深度が変わったのは延べ18,109画素。新しい計算では、板が覆う画素と深度が原点付近の描画にすべて一致しました。</p>
           <p>すでにワールド座標の頂点には、従来の <code>S.projectPosition</code> が使えます。カメラの位置を二度引かないよう、頂点の座標に合わせてどちらかを選んでください。光源から影を描くときは光源の行列をそのまま使います。</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/docs/relief.md#moving-models">実装例と測定条件</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/test/GeometrySpec.hs">画面の位置と深度を計算する試験</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/docs/relief.md#moving-models">実装例と測定条件</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/test/GeometrySpec.hs">画面の位置と深度を計算する試験</a>
           </div>
           <h3 id="motion-contact">動く線の脇に、もう一本の陰が見えたら</h3>
           <p>幅2画素の帯を右へ動かしました。左と中央では、帯から離れたところにもうっすら縦線が見えます。背景の画素が離れた位置の深度を調べたときに、同じ帯を何度も拾ったためです。どの列も、そのコマの深度だけを使っています。</p>
@@ -185,7 +185,7 @@ radius a =
           </figure>
           <p>まず <code>contactStrength = 0</code> で同じ場面を描きます。余分な線が消えたら、初期化を <code>R.withStableRelief renderer</code> に替えてみてください。調べる位置を縦横2画素以内に固定します。階段の隅などに広がる陰は薄くなります。</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/docs/relief.md#contact-in-motion">動く帯と14 km先のカメラで測る</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/docs/relief.md#contact-in-motion">動く帯と14 km先のカメラで測る</a>
           </div>
           <h3 id="contact">浮いた帯と、台紙に触れる折り目</h3>
           <p>青い帯は台紙の少し手前に浮かんでいます。橙色の紙は台紙に両端をつけ、中央の山折りが青い帯と同じ高さにあります。</p>
@@ -195,8 +195,8 @@ radius a =
           </figure>
           <p>細い物の周りの暗い縁が気になるときは、初期化を <code>R.withReliefMode renderer R.TightContact</code> に替えます。画素の両側の深度を組にして、片方でも奥行きが大きく離れると、組全体の陰を弱めます。急な段差の陰も薄くなるので、階段や足元を見比べてください。<code>R.withRelief renderer</code> は従来の描画を保ちます。</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/docs/relief.md#choose-a-contact-mode">比較画像を描いて測る</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/tests/ReliefGPU.hs">ReliefGPU.hs</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/docs/relief.md#choose-a-contact-mode">比較画像を描いて測る</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/tests/ReliefGPU.hs">ReliefGPU.hs</a>
           </div>
           <h3 id="shadow-casters">光源から見た深度を描く</h3>
           <p>影を作るときは、光源の視点で組み直した <code>WorldDraw</code> のリストを使います。<code>worldWritesDepth</code> で深度を書く描画を選べます。<code>shadowCaster</code> は元の頂点処理と切り抜きを使い、色の書き込みを省きます。</p>
@@ -222,8 +222,8 @@ radius a =
           </figure>
           <p><code>setGamepadInput window True</code> で、キーボードと同じ時刻付きの入力列にゲームパッドが加わります。記録した操舵を再生すれば、手元にパッドがなくても飛行をたどれます。ポーリングの間に押して離した操作は拾えないことがあります。</p>
           <div class="sources">
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/docs/gamepads.md">操作表と 0.3 からの移行例</a>
-            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.3.0/examples/Gamepads.hs">モニターの実装</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/docs/gamepads.md">操作表と 0.3 からの移行例</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/examples/Gamepads.hs">モニターの実装</a>
           </div>
         </section>
         <section id="input">
@@ -246,6 +246,17 @@ radius a =
           <p>この音源は48 kHzのステレオです。10秒の位置は、左右のサンプルを1組として、先頭を0と数えた480,000番目にあたります。音声ミキサーはこの単位で命令を受け取れます。途中でバッファーを二つに分けても、音を鳴らす位置は変わりません。</p>
           <p>実際にスピーカーから聞こえる時刻には、音声デバイスや再生環境の遅延も影響します。</p>
           <div class="sources"><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/examples/tidal/Tidal/Sound.hs">Sound.hs</a><a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/main/docs/audio-validation.md">音声試験</a></div>
+          <h3 id="voice-gain">扉を閉めかけて開くと、外の音はどう戻る？</h3>
+          <p>扉を開けると、外の音が0.84秒かけて大きくなります。閉めると0.42秒で静かになります。途中でまた開けたら、そこまで下がった音量から大きくなります。音源はそのまま再生を続けます。</p>
+          <pre class="sample"><code>-- 出力が48 kHzの場合
+door True  v = rampVoiceGain v 1 40320
+door False v = rampVoiceGain v 0 20160</code></pre>
+          <p>ループの初期音量を0にして、扉を動かすたびに <code>door</code> を一度呼びます。<code>GameIO.Audio</code> の <code>rampVoiceGain</code> は、左右の音を1組ずつ指定の音量に近づけます。最後の引数は出力側のフレーム数です。ストリームのデータが途切れたら、続きが届くまで音量を保ちます。</p>
+          <p>扉を閉めたまま <code>voiceGain &lt;$&gt; readVoice v</code> が0になったら、<code>pauseVoice v</code> でこの音だけ一時停止できます。読めるのはミキサーが作り終えた音の音量です。機器に届いた分は少し遅れて聞こえます。</p>
+          <div class="sources">
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/docs/audio-validation.md#voice-gain">出力周波数に合わせる例と試験方法</a>
+            <a class="out" href="https://github.com/M-simplifier/haskell-game-io/blob/v0.4.4.0/examples/AudioSmoke.hs">ループとストリームを無音で試す</a>
+          </div>
         </section>
         <section id="ffi">
           <h2>Haskell と Windows の境界</h2>
